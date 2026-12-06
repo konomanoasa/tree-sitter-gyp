@@ -6,9 +6,11 @@
       "title": "GYP",
       "scope": "source.gyp",
       "path": ".",
-      "file-types": ["gyp", "gypi"],
+      "file-types": ["gyp"],
       "highlights": "queries/highlights.scm",
-      "camelcase": "Gyp"
+      "external-files": [
+        "src/tokens.h"
+      ]
     }
   ],
   "metadata": {
@@ -17,21 +19,14 @@
     "description": "Tree-sitter grammar for GYP.",
     "links": {
       "repository": "https://github.com/konomanoasa/tree-sitter-gyp"
-    },
-    "authors": [
-      {
-        "name": "konomanoasa"
-      }
-    ]
+    }
   },
   "bindings": {
     "c": false,
     "go": false,
-    "java": false,
     "node": true,
     "python": true,
     "rust": true,
-    "swift": false,
-    "zig": false
+    "swift": false
   }
 }

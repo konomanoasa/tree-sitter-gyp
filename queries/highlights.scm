@@ -2,7 +2,12 @@
 
 (string_prefix) @string
 
-(string_delimiter) @string
+(string_delimiter) @punctuation.delimiter
+
+(entry
+  key: (string
+    literal: (string_literal
+      content: (string_content) @property)))
 
 (escape_sequence) @string.escape
 

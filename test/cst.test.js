@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import { test } from "node:test";
 import { issues, readTrees, walk } from "./support/cst.js";
 import { parse, parseMany } from "./support/parser.js";
 

@@ -1,14 +1,15 @@
 import unittest
+from importlib.resources import files
 from types import CapsuleType
 
-import tree_sitter_gyp
+import tree_sitter_gyp as grammar
 
 from tree_sitter import Language, Parser, Query, QueryCursor
 
 
 class BindingsTest(unittest.TestCase):
     def test_language_capsule_parses_source(self):
-        capsule = tree_sitter_gyp.language()
+        capsule = grammar.language()
         self.assertIsInstance(capsule, CapsuleType)
         language = Language(capsule)
         self.assertEqual(language.name, "gyp")
@@ -19,11 +20,17 @@ class BindingsTest(unittest.TestCase):
         self.assertEqual(tree.root_node.text, source)
 
     def test_packaged_highlights_capture_number(self):
-        language = Language(tree_sitter_gyp.language())
+        language = Language(grammar.language())
         tree = Parser(language).parse(b'{"a":1}')
-        query = Query(language, tree_sitter_gyp.HIGHLIGHTS_QUERY)
+        query = Query(language, grammar.HIGHLIGHTS_QUERY)
         captures = QueryCursor(query).captures(tree.root_node)
         self.assertEqual([node.text for node in captures["number"]], [b"1"])
+
+    def test_package_contains_python_type_files(self):
+        package = files(grammar)
+        for filename in ("binding.pyi", "py.typed"):
+            with self.subTest(filename=filename):
+                self.assertTrue(package.joinpath(filename).is_file())
 
 
 if __name__ == "__main__":

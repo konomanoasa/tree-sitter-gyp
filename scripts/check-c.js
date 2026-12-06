@@ -15,8 +15,8 @@ const commandTimeoutMs = 60000;
 const commandOutputLimitBytes = 64 * 1024 * 1024;
 const sources = ["src/scanner.c", "test/scanner.test.c"];
 const warnings = ["-Wall", "-Wextra", "-Werror", "-pedantic"];
-function run(command, arguments_, options = {}) {
-  const result = spawnSync(command, arguments_, {
+function run(command, args, options = {}) {
+  const result = spawnSync(command, args, {
     cwd: root,
     encoding: "utf8",
     timeout: commandTimeoutMs,
@@ -26,10 +26,9 @@ function run(command, arguments_, options = {}) {
     ...options,
   });
   if (result.error) {
-    throw new Error(
-      `${command} ${arguments_.join(" ")}: ${result.error.message}`,
-      { cause: result.error },
-    );
+    throw new Error(`${command} ${args.join(" ")}: ${result.error.message}`, {
+      cause: result.error,
+    });
   }
   if (result.status !== 0) {
     const diagnostics = (result.stderr || result.stdout || "").trim();
@@ -37,7 +36,7 @@ function run(command, arguments_, options = {}) {
       ? `terminated by ${result.signal}`
       : `failed with status ${result.status}`;
     throw new Error(
-      `${command} ${arguments_.join(" ")} ${outcome}${diagnostics ? `\n${diagnostics}` : ""}`,
+      `${command} ${args.join(" ")} ${outcome}${diagnostics ? `\n${diagnostics}` : ""}`,
     );
   }
   return result;
