@@ -1,5 +1,9 @@
 use konomanoasa_tree_sitter_gyp as grammar;
-use tree_sitter::{Parser, Query, QueryCursor, StreamingIterator};
+use std::ops::ControlFlow;
+use tree_sitter::{
+  ParseOptions, ParseState, Parser, Point, Query, QueryCursor,
+  StreamingIterator, Tree,
+};
 
 #[test]
 fn parses_source_and_exposes_node_types_and_highlights() {
@@ -25,4 +29,67 @@ fn parses_source_and_exposes_node_types_and_highlights() {
     }
   }
   assert_eq!(numbers, ["1"]);
+}
+
+fn fields_and_ranges(tree: &Tree) -> Vec<String> {
+  let mut nodes = Vec::new();
+  let mut cursor = tree.walk();
+  loop {
+    nodes.push(format!(
+      "{} {:?} {:?}",
+      cursor.depth(),
+      cursor.field_name(),
+      cursor.node()
+    ));
+    if cursor.goto_first_child() {
+      continue;
+    }
+    while !cursor.goto_next_sibling() {
+      if !cursor.goto_parent() {
+        return nodes;
+      }
+    }
+  }
+}
+
+#[test]
+fn resumed_parses_keep_the_fields_of_repeated_parts() {
+  let mut parser = Parser::new();
+  parser.set_language(&grammar::LANGUAGE.into()).unwrap();
+  for (head, part, tail) in [
+    ("{'a': 1", "_1", "}"),
+    ("{'a': [1", ", 1", "]}"),
+    ("{'a': 1", ", 'a': 1", "}"),
+    ("{'a': f'{1", "\u{0}1", "}'}"),
+    ("{'sources/': [['include', r'[a", "\\q-a", "]']]}"),
+  ] {
+    for count in 20..=50 {
+      let source = format!("{head}{}{tail}", part.repeat(count));
+      let mut read = |offset: usize, _: Point| &source.as_bytes()[offset..];
+      let uninterrupted =
+        fields_and_ranges(&parser.parse(&source, None).unwrap());
+      for stop in 1.. {
+        let mut calls = 0;
+        let mut progress = |_: &ParseState| {
+          calls += 1;
+          if calls == stop {
+            ControlFlow::Break(())
+          } else {
+            ControlFlow::Continue(())
+          }
+        };
+        let options = ParseOptions::new().progress_callback(&mut progress);
+        let stopped = parser.parse_with_options(&mut read, None, Some(options));
+        if stopped.is_some() {
+          break;
+        }
+        let resumed = parser.parse_with_options(&mut read, None, None).unwrap();
+        assert_eq!(
+          fields_and_ranges(&resumed),
+          uninterrupted,
+          "{source:?} stopped at progress call {stop}"
+        );
+      }
+    }
+  }
 }

@@ -1,78 +1,431 @@
+const groups = {
+  capturing_group: "",
+  non_capturing_group: "?:",
+  atomic_group: "?>",
+  positive_lookahead_assertion: "?=",
+  negative_lookahead_assertion: "?!",
+  positive_lookbehind_assertion: "?<=",
+  negative_lookbehind_assertion: "?<!",
+};
+
+const punctuation = {
+  "?": "question",
+  ":": "colon",
+  "<": "less",
+  ">": "greater",
+  "=": "equal",
+  "!": "bang",
+  "?P": "question_p",
+  "<=": "lookbehind",
+  "<!": "negative_lookbehind",
+  "#": "hash",
+  "(": "paren",
+  ")": "header_close",
+};
+
+const specialGroups = [
+  "named",
+  "reference",
+  "conditional",
+  "extension",
+  "comment",
+  "flags_on",
+  "flags_off",
+  "flags_keep",
+  "global_on",
+  "global_keep",
+];
+
+const simpleEscapes = [
+  "character_class_escape",
+  "literal_escape",
+  "control_escape",
+];
+const escapes = [
+  "hex_escape",
+  "unicode_escape",
+  "named_unicode_escape",
+  "octal_escape",
+];
+
+const invalid = (reason) => [reason, "invalid_syntax", reason];
+const unfinished = (name) => [
+  `eof_${name}`,
+  "incomplete_syntax",
+  `missing_${name}`,
+];
+const absence = (name) => [invalid(`missing_${name}`), unfinished(name)];
+const violation = (name) => [
+  invalid(`invalid_${name}`),
+  [`incomplete_${name}`, "incomplete_syntax", `invalid_${name}`],
+];
 const lexicalIssues = [
-  ["eof_indentation", "incomplete_syntax", "invalid_indentation"],
-  ["invalid_indentation", "invalid_syntax", "invalid_indentation"],
-  [
-    "eof_continuation_content",
-    "incomplete_syntax",
-    "missing_line_continuation_content",
-  ],
-  ["invalid_value", "invalid_syntax", "invalid_value"],
-  ["unexpected_token", "invalid_syntax", "unexpected_token"],
-  ["invalid_character", "invalid_syntax", "invalid_character"],
-  ["invalid_encoding", "invalid_syntax", "invalid_encoding"],
-  ["invalid_integer", "invalid_syntax", "invalid_integer"],
+  ...[
+    "unexpected_token",
+    "invalid_character",
+    "invalid_encoding",
+    "missing_key",
+    "unexpected_regex_close",
+    "extra_regex_branch",
+  ].map(invalid),
+  ["incomplete_regex_close", "incomplete_syntax", "unexpected_regex_close"],
   ["invalid_prefix", "invalid_syntax", "invalid_string_prefix"],
-  ["invalid_escape", "invalid_syntax", "invalid_escape"],
-  ["incomplete_escape", "incomplete_syntax", "invalid_escape"],
-  ["eof_string_open", "incomplete_syntax", "missing_string_open"],
-  [
-    "invalid_line_continuation",
-    "invalid_syntax",
-    "missing_line_continuation_newline",
-  ],
-  [
-    "eof_line_continuation",
-    "incomplete_syntax",
-    "missing_line_continuation_newline",
-  ],
-  ["missing_dictionary", "incomplete_syntax", "missing_dictionary"],
-  ["missing_key", "invalid_syntax", "missing_key"],
+  ...[
+    "indentation",
+    "value",
+    "integer",
+    "format_field",
+    "escape",
+    "regex_escape",
+    "regex_group",
+    "regex_range",
+    "regex_quantifier",
+  ].flatMap(violation),
+  ...["dictionary", "string_open", "line_continuation_content"].map(unfinished),
   ...[
     "colon",
     "value",
     "digits",
     "dictionary_close",
     "list_close",
+    "parenthesis_close",
     "string_close",
     "comma",
-  ].flatMap((part) => [
-    [`missing_${part}`, "invalid_syntax", `missing_${part}`],
-    [`eof_${part}`, "incomplete_syntax", `missing_${part}`],
-  ]),
+    "line_continuation_newline",
+    "regex_class_close",
+    "regex_group_close",
+  ].flatMap(absence),
 ];
 
+const patternTokens = ($) => [
+  ...[
+    "literal_character",
+    "wildcard",
+    "start_anchor",
+    "end_anchor",
+    ...simpleEscapes,
+    "octal_digits",
+    "unicode_character_name",
+    "anchor_escape",
+    "word_boundary_escape",
+    "backspace_escape",
+    "class_character",
+    "group_name",
+    "group_id",
+    "flag_set",
+    "verbose_whitespace",
+    "verbose_comment",
+    "decimal_digits",
+  ].map((name) => $[name]),
+  ...[...Object.keys(groups), ...specialGroups].map(
+    (name) => $[`_rx_open_${name}`],
+  ),
+  ...Object.values(punctuation).map((name) => $[`_rx_${name}`]),
+  ...[
+    "whole_escape",
+    ...escapes,
+    "numeric_backreference",
+    "backslash",
+    "x",
+    "u",
+    "upper_u",
+    "named",
+    "hex_digits",
+    "short_digits",
+    "long_digits",
+    "name_open",
+    "name_close",
+    "reference_digits",
+    "minus",
+    "bar",
+    "close",
+    "class_open",
+    "class_close",
+    "negation",
+    "range",
+    "angle_name",
+    "comment_text",
+    "continuation",
+    "star",
+    "plus",
+    "optional",
+    "exact",
+    "interval",
+    "comma",
+    "brace_close",
+    "lazy",
+    "possessive",
+  ].map((name) => $[`_rx_${name}`]),
+];
+
+const punct = ($, c) => alias($[`_rx_${punctuation[c]}`], c);
+const open = ($, name) => field("opening", alias($[`_rx_open_${name}`], "("));
+const issue = ($, ...names) =>
+  field("issue", choice(...names.map((name) => $[`_issue_${name}`])));
+const absent = ($, name) => issue($, `missing_${name}`, `eof_${name}`);
+const violated = ($, name) => issue($, `invalid_${name}`, `incomplete_${name}`);
+const badCharacter = ($) => issue($, "invalid_character", "invalid_encoding");
+const groupClose = ($) => field("closing", alias($._rx_close, ")"));
+const groupEnd = ($) => choice(groupClose($), absent($, "regex_group_close"));
+const mode = (name, verbose) => `_${name}${verbose ? "_verbose" : "_normal"}`;
+const named = ($, name, verbose) => alias($[mode(name, verbose)], $[name]);
+const body = ($, verbose) =>
+  optional(field("body", named($, "alternation", verbose)));
+const header = ($, name, spec) => [
+  open($, name),
+  ...(spec.match(/\?P|<[=!]|./g) ?? []).map((c) => punct($, c)),
+];
+const globalFlags = ($, name) =>
+  seq(
+    ...header($, name, "?"),
+    choice(field("enable", $.flag_set), issue($, "invalid_regex_group")),
+    groupClose($),
+  );
+const bar = ($) => alias($._rx_bar, "|");
+
+const layout = ($, verbose) =>
+  verbose
+    ? choice($.comment_group, $.verbose_whitespace, $.verbose_comment)
+    : $.comment_group;
+const prologue = ($, verbose) =>
+  choice(layout($, verbose), alias($._global_keep, $.global_flags));
+const wholeEscape = ($, ...choices) =>
+  seq($._rx_whole_escape, choice(...choices));
+const invalidOperand = ($) =>
+  choice(
+    wholeEscape($, issue($, "invalid_regex_escape")),
+    issue($, "unexpected_regex_close"),
+  );
+const alternatives = ($, first, verbose) =>
+  choice(
+    first,
+    seq(
+      optional(first),
+      repeat1(seq(bar($), optional(named($, "concatenation", verbose)))),
+    ),
+  );
+const rootBody = ($, verbose) =>
+  field("body", alias($[mode("root_alternation", verbose)], $.alternation));
+
+function patternMode(verbose) {
+  const local = (name) => mode(name, verbose);
+  return {
+    [local("layout")]: ($) => repeat1(layout($, verbose)),
+    [local("root_alternation")]: ($) =>
+      alternatives(
+        $,
+        alias($[local("root_concatenation")], $.concatenation),
+        verbose,
+      ),
+    [local("root_concatenation")]: ($) => repeat1($[local("term")]),
+    [local("alternation")]: ($) =>
+      alternatives($, named($, "concatenation", verbose), verbose),
+    [local("concatenation")]: ($) =>
+      choice(
+        $[local("layout")],
+        seq(optional($[local("layout")]), repeat1($[local("term")])),
+      ),
+    [local("term")]: ($) =>
+      seq(
+        choice(
+          $[local("atom")],
+          named($, "repetition", verbose),
+          $.start_anchor,
+          $.end_anchor,
+          wholeEscape(
+            $,
+            $.anchor_escape,
+            $.word_boundary_escape,
+            issue($, "incomplete_regex_escape"),
+          ),
+          invalidOperand($),
+          issue($, "incomplete_regex_close"),
+          violated($, "regex_quantifier"),
+        ),
+        optional($[local("layout")]),
+      ),
+    [local("repetition")]: ($) =>
+      seq(
+        choice(field("operand", $[local("atom")]), invalidOperand($)),
+        optional($[local("layout")]),
+        field("quantifier", $.quantifier),
+      ),
+    [local("atom")]: ($) =>
+      choice(
+        $.literal_character,
+        $.wildcard,
+        wholeEscape($, ...simpleEscapes.map((name) => $[name])),
+        ...escapes.map((name) => $[name]),
+        $.numeric_backreference,
+        $.character_class,
+        ...Object.keys(groups).map((name) => named($, name, verbose)),
+        named($, "named_capturing_group", verbose),
+        $.named_backreference,
+        named($, "conditional_group", verbose),
+        named($, "extension_group", verbose),
+        named($, "scoped_flags_group", verbose),
+      ),
+    ...Object.fromEntries(
+      Object.entries(groups).map(([name, spec]) => [
+        local(name),
+        ($) => seq(...header($, name, spec), body($, verbose), groupEnd($)),
+      ]),
+    ),
+    [local("extension_group")]: ($) =>
+      seq(
+        open($, "extension"),
+        violated($, "regex_group"),
+        body($, verbose),
+        groupEnd($),
+      ),
+    [local("named_capturing_group")]: ($) =>
+      seq(
+        ...header($, "named", "?P<"),
+        field("name", alias($._rx_angle_name, $.group_name)),
+        punct($, ">"),
+        body($, verbose),
+        groupEnd($),
+      ),
+    [local("conditional_group")]: ($) =>
+      seq(
+        ...header($, "conditional", "?("),
+        field("condition", choice($.group_name, $.group_id)),
+        punct($, ")"),
+        optional(field("yes_pattern", named($, "concatenation", verbose))),
+        optional(
+          seq(
+            bar($),
+            optional(field("no_pattern", named($, "concatenation", verbose))),
+            repeat(
+              seq(
+                issue($, "extra_regex_branch"),
+                optional(named($, "concatenation", verbose)),
+              ),
+            ),
+          ),
+        ),
+        groupEnd($),
+      ),
+    [local("scoped_flags_group")]: ($) =>
+      choice(
+        ...[
+          ["flags_on", true],
+          ["flags_off", false],
+          ["flags_keep", verbose],
+        ].map(([name, inner]) =>
+          seq(
+            ...header($, name, "?"),
+            choice(
+              field("enable", $.flag_set),
+              seq(
+                optional(field("enable", $.flag_set)),
+                alias($._rx_minus, "-"),
+                field("disable", $.flag_set),
+              ),
+            ),
+            punct($, ":"),
+            body($, inner),
+            groupEnd($),
+          ),
+        ),
+      ),
+  };
+}
+
+// Hidden tokens also count toward field multiplicity.
+const labeled = (name, rule) => (name ? field(name, rule) : rule);
+const member = ($, name) =>
+  choice(
+    labeled(name, choice($.class_character, ...escapes.map((id) => $[id]))),
+    wholeEscape(
+      $,
+      labeled(
+        name,
+        choice($.backspace_escape, ...simpleEscapes.map((id) => $[id])),
+      ),
+    ),
+  );
+
+const delimiters = { dictionary: "}", list: "]", parenthesis: ")" };
+const kinds = Object.keys(delimiters);
+const strays = {
+  ...Object.fromEntries(
+    kinds.map((kind) => [`stray_${kind}_close`, delimiters[kind]]),
+  ),
+  stray_comma: ",",
+  stray_colon: ":",
+};
+const contexts = ["root"];
+for (const kind of kinds) {
+  contexts.push(
+    ...contexts.map((context) =>
+      context === "root" ? kind : `${context}_${kind}`,
+    ),
+  );
+}
+const nestedContext = (context, kind) =>
+  kinds.filter((open) => open === kind || context.includes(open)).join("_");
+const contextsFor = (kind) =>
+  contexts.filter((context) => context.includes(kind));
+const rootContexts = ["root", "parenthesis"];
+
 const structuralIssues = {
+  invalid_split_field: {
+    reason: "invalid_format_field",
+    body: ($) => alias($._invalid_field_parts, $.format_field),
+  },
+  incomplete_split_field: {
+    outcome: "incomplete_syntax",
+    reason: "invalid_format_field",
+    body: ($) => alias($._incomplete_field_parts, $.format_field),
+  },
   invalid_unicode_escape: {
     reason: "invalid_unicode_escape",
     body: ($) => alias($._invalid_unicode_escape, $.escape_sequence),
   },
-  non_dictionary_root: {
-    reason: "non_dictionary_root",
-    body: ($) => choice(container($, "list", "root"), $.string, $.integer),
-  },
+  ...Object.fromEntries(
+    rootContexts.map((context) => [
+      `non_dictionary_root_${context}`,
+      {
+        reason: "non_dictionary_root",
+        body: ($) =>
+          choice(
+            container($, "list", context),
+            $.string,
+            $.integer,
+            $.boolean,
+            unary($, context),
+            addition($, context),
+          ),
+      },
+    ]),
+  ),
   extra_root_value: { reason: "extra_root_value", body: ($) => $._value_root },
-  stray_list_close: { reason: "unexpected_token", body: () => "]" },
-  stray_dictionary_close: { reason: "unexpected_token", body: () => "}" },
+  empty_root_group: {
+    reason: "missing_dictionary",
+    body: ($) => $._missing_value,
+  },
+  ...Object.fromEntries(
+    Object.entries(strays).map(([name, token]) => [
+      name,
+      { reason: "unexpected_token", body: ($) => alias($[`_${name}`], token) },
+    ]),
+  ),
   unexpected_comma: { reason: "unexpected_comma", body: () => "," },
   root_delimiter: {
     reason: "unexpected_token",
-    body: () => choice("}", "]", ":", ","),
+    body: () => choice("}", "]", ")", ":", ","),
   },
   unexpected_colon: {
     reason: "unexpected_token",
     body: ($) => alias($._colon, ":"),
   },
   ...Object.fromEntries(
-    ["dictionary", "both"].map((context) => [
+    contextsFor("dictionary").map((context) => [
       `non_string_key_${context}`,
       {
         reason: "non_string_key",
-        body: ($) =>
-          choice(
-            container($, "dictionary", context),
-            container($, "list", context),
-            $.integer,
-          ),
+        body: ($) => $[`_other_key_${context}`],
       },
     ]),
   ),
@@ -90,196 +443,425 @@ const issueRules = Object.fromEntries([
   ...lexicalIssues.flatMap(([id, outcome, reason]) =>
     issueRulesFor(id, outcome, reason, ($) => $[`_${id}`]),
   ),
-  ...Object.entries(structuralIssues).flatMap(([id, { reason, body }]) => [
-    ...issueRulesFor(id, "invalid_syntax", reason, ($) => $[`_body_${id}`]),
-    [`_body_${id}`, body],
-  ]),
+  ...Object.entries(structuralIssues).flatMap(
+    ([id, { outcome = "invalid_syntax", reason, body }]) => [
+      ...issueRulesFor(id, outcome, reason, ($) => $[`_body_${id}`]),
+      [`_body_${id}`, body],
+    ],
+  ),
 ]);
 
-const issue = ($, ...names) =>
-  field("issue", choice(...names.map((name) => $[`_issue_${name}`])));
-const absent = ($, name) => issue($, `missing_${name}`, `eof_${name}`);
+const invalidValue = ($) => violated($, "value");
 const value = ($, name, context) =>
-  choice(field(name, $[`_value_${context}`]), issue($, "invalid_value"));
-const containerContext = (kind, context) =>
-  context === "root" || context === kind ? kind : "both";
-const container = ($, kind, context) =>
-  alias($[`_${kind}_${containerContext(kind, context)}`], $[kind]);
-const entry = ($, rule, context) =>
-  field("entry", alias($[`_${rule}_${context}`], $.entry));
+  choice(field(name, $[`_value_${context}`]), invalidValue($));
+const joined = ($, kind, context, body) =>
+  context === "root" ? seq($[`_join_${kind}`], body, $._join_end) : body;
+const container = ($, kind, context, name) =>
+  joined(
+    $,
+    kind,
+    context,
+    labeled(
+      name,
+      alias($[`_${kind}_${nestedContext(context, kind)}`], $[kind]),
+    ),
+  );
+const addition = ($, context) =>
+  alias($[`_addition_${context}`], $.binary_expression);
+const group = ($, context, name) => {
+  const body = joined(
+    $,
+    "parenthesis",
+    context,
+    labeled(
+      name,
+      alias(
+        $[`_group_${nestedContext(context, "parenthesis")}`],
+        $.parenthesized_expression,
+      ),
+    ),
+  );
+  return rootContexts.includes(context)
+    ? seq(body, $._operand_group_end)
+    : body;
+};
+const unary = ($, context) => alias($[`_unary_${context}`], $.unary_expression);
+const signs = () => repeat1(field("sign", choice("+", "-")));
+const unaryRule = ($, ...groups) =>
+  seq(
+    signs(),
+    repeat(badCharacter($)),
+    choice(field("operand", $.boolean), ...groups, invalidValue($)),
+  );
+const additionRule = ($, left, right) => {
+  const operand = choice(field("right", right), invalidValue($));
+  return seq(
+    left,
+    field("operator", alias($._add, "+")),
+    choice(
+      operand,
+      prec.right(seq($._bad_run, optional(operand))),
+      absent($, "value"),
+    ),
+  );
+};
 const closing = ($, kind, context) =>
   choice(
-    field("closing", kind === "dictionary" ? "}" : "]"),
+    field("closing", delimiters[kind]),
     issue($, `eof_${kind}_close`),
-    ...(context === "both" ? [issue($, `missing_${kind}_close`)] : []),
+    ...(context !== kind || kind === "parenthesis"
+      ? [issue($, `missing_${kind}_close`)]
+      : []),
   );
-const stray = ($, kind, context) =>
-  context === "both"
-    ? []
-    : [
-        issue(
-          $,
-          kind === "dictionary" ? "stray_list_close" : "stray_dictionary_close",
-        ),
-      ];
+const stray = ($, context) =>
+  [
+    ...kinds
+      .filter((kind) => !context.includes(kind))
+      .map((kind) => `stray_${kind}_close`),
+    ...(context === "parenthesis" ? ["stray_comma", "stray_colon"] : []),
+  ].map((name) => issue($, name));
+const sequence = (opening, leading, segment, closing) =>
+  seq(field("opening", opening), repeat(choice(leading, segment)), closing);
+const segment = ($, item, trailing, separator) =>
+  seq(
+    item,
+    repeat(trailing),
+    choice(separator, absent($, "comma"), $._items_end),
+  );
+const groupRule = ($, content, context) => {
+  const junk = repeat(choice($._bad_source, ...stray($, context)));
+  return seq(
+    field("opening", "("),
+    junk,
+    content,
+    junk,
+    closing($, "parenthesis", context),
+  );
+};
 const containerRules = {};
-for (const context of ["root", "dictionary", "list", "both"]) {
-  containerRules[`_value_${context}`] = ($) =>
+for (const context of contexts) {
+  const atom = `_atom_${context}`;
+  const expression = `_value_${context}`;
+  containerRules[atom] = ($) =>
     choice(
       container($, "dictionary", context),
       container($, "list", context),
       $.string,
       $.integer,
+      $.boolean,
+      unary($, context),
+      group($, context),
     );
+  containerRules[expression] = ($) => choice($[atom], addition($, context));
+  containerRules[`_addition_${context}`] = ($) =>
+    additionRule($, value($, "left", context), $[atom]);
+  containerRules[`_unary_${context}`] = ($) =>
+    unaryRule($, group($, context, "operand"));
+  if (context.includes("parenthesis")) {
+    containerRules[`_group_${context}`] = ($) =>
+      groupRule(
+        $,
+        choice(value($, "value", context), absent($, "value")),
+        context,
+      );
+  }
 }
-for (const context of ["dictionary", "both"]) {
+for (const context of contextsFor("dictionary")) {
+  const grouped = ($, type) =>
+    alias(
+      $[`_${type}_key_group_${nestedContext(context, "parenthesis")}`],
+      $.parenthesized_expression,
+    );
+  for (const type of ["string", "other"]) {
+    const key = `_${type}_key_${context}`;
+    const atom = `_${type}_key_atom_${context}`;
+    const typed = ($, name) =>
+      type === "string"
+        ? choice(field(name, $[key]), invalidValue($))
+        : field(name, $[key]);
+    containerRules[atom] = ($) =>
+      choice(
+        grouped($, type),
+        ...(type === "string"
+          ? [alias($._key_string, $.string)]
+          : [
+              container($, "dictionary", context),
+              container($, "list", context),
+              $.integer,
+              $.boolean,
+              alias($[`_key_unary_${context}`], $.unary_expression),
+            ]),
+      );
+    containerRules[key] = ($) =>
+      choice(
+        $[atom],
+        alias($[`_${type}_key_addition_${context}`], $.binary_expression),
+      );
+    containerRules[`_${type}_key_addition_${context}`] = ($) =>
+      additionRule(
+        $,
+        typed($, "left"),
+        choice(
+          $[`_string_key_atom_${context}`],
+          $[`_other_key_atom_${context}`],
+        ),
+      );
+    if (context.includes("parenthesis")) {
+      containerRules[`_${type}_key_group_${context}`] = ($) =>
+        groupRule(
+          $,
+          type === "string"
+            ? choice(typed($, "value"), absent($, "value"))
+            : typed($, "value"),
+          context,
+        );
+    }
+  }
+  containerRules[`_key_unary_${context}`] = ($) =>
+    unaryRule(
+      $,
+      field("operand", grouped($, "string")),
+      field("operand", grouped($, "other")),
+    );
   containerRules[`_dictionary_${context}`] = ($) =>
-    seq(
-      field("opening", "{"),
-      optional($[`_dictionary_start_${context}`]),
+    sequence(
+      "{",
+      choice(
+        issue($, "unexpected_comma"),
+        prec.right($._bad_run),
+        ...stray($, context),
+      ),
+      $[`_dictionary_segment_${context}`],
       closing($, "dictionary", context),
     );
-  containerRules[`_dictionary_start_${context}`] = ($) =>
-    choice(
-      $[`_dictionary_resume_${context}`],
-      seq(
-        entry($, "bad_key_entry", context),
-        optional($[`_dictionary_after_${context}`]),
-      ),
-      seq($._bad_run, optional($[`_dictionary_resume_${context}`])),
+  containerRules[`_dictionary_segment_${context}`] = ($) =>
+    segment(
+      $,
+      field("entry", alias($[`_entry_${context}`], $.entry)),
+      choice(seq($._dictionary_bad_run, $._bad_run), ...stray($, context)),
+      ",",
     );
-  containerRules[`_dictionary_resume_${context}`] = ($) =>
-    choice(
-      seq(
-        entry($, "entry", context),
-        optional($[`_dictionary_after_${context}`]),
-      ),
+  containerRules[`_entry_${context}`] = ($) => {
+    const separator = field("separator", alias($._colon, ":"));
+    const entryValue = $[`_entry_value_${context}`];
+    const sources = (key, value) =>
+      seq(field("key", alias(key, $.string)), separator, field("value", value));
+    return choice(
       seq(
         choice(
-          issue($, "unexpected_comma"),
-          ...stray($, "dictionary", context),
+          field("key", $[`_string_key_${context}`]),
+          invalidValue($),
+          issue($, `non_string_key_${context}`, "missing_key"),
         ),
-        optional($[`_dictionary_start_${context}`]),
-      ),
-    );
-  containerRules[`_dictionary_after_${context}`] = ($) =>
-    choice(
-      $[`_dictionary_after_run_${context}`],
-      seq(
-        issue($, "missing_comma"),
-        entry($, "bad_key_entry", context),
-        optional($[`_dictionary_after_${context}`]),
-      ),
-      seq(
-        $._dictionary_bad_run,
-        $._bad_run,
-        optional($[`_dictionary_after_run_${context}`]),
-      ),
-    );
-  containerRules[`_dictionary_after_run_${context}`] = ($) =>
-    choice(
-      seq(",", optional($[`_dictionary_start_${context}`])),
-      seq(
-        absent($, "comma"),
-        entry($, "entry", context),
-        optional($[`_dictionary_after_${context}`]),
-      ),
-      ...stray($, "dictionary", context).map((token) =>
-        seq(token, optional($[`_dictionary_after_${context}`])),
-      ),
-    );
-  containerRules[`_entry_${context}`] = ($) =>
-    seq(
-      choice(
-        field("key", $.string),
-        issue($, `non_string_key_${context}`, "invalid_value", "missing_key"),
-      ),
-      choice(
-        seq(
-          optional(seq($._key_bad_run, $._bad_run)),
-          field("separator", alias($._colon, ":")),
+        choice(
+          seq(optional(seq($._key_bad_run, $._bad_run)), separator),
+          absent($, "colon"),
         ),
-        absent($, "colon"),
+        entryValue,
       ),
-      $[`_entry_value_${context}`],
+      seq($._bad_run, separator, entryValue),
+      seq(
+        sources(
+          $._filters_key,
+          alias($[`_filters_${nestedContext(context, "list")}`], $.list),
+        ),
+        $._filters_end,
+      ),
+      sources(
+        $._addition_key,
+        alias($[`_list_addition_${context}`], $.binary_expression),
+      ),
     );
-  containerRules[`_bad_key_entry_${context}`] = ($) =>
-    seq(
-      $._bad_run,
-      field("separator", alias($._colon, ":")),
-      $[`_entry_value_${context}`],
+  };
+  containerRules[`_list_addition_${context}`] = ($) =>
+    additionRule(
+      $,
+      field(
+        "left",
+        choice(
+          container($, "list", context),
+          alias($[`_list_addition_${context}`], $.binary_expression),
+        ),
+      ),
+      $[`_atom_${context}`],
     );
   containerRules[`_entry_value_${context}`] = ($) =>
     seq(
       repeat(issue($, "unexpected_colon")),
       choice(
         value($, "value", context),
-        prec.right(
-          seq(
-            $._bad_source,
-            repeat(choice($._bad_source, issue($, "unexpected_colon"))),
-            optional(value($, "value", context)),
-          ),
+        seq(
+          $._bad_source,
+          repeat(choice($._bad_source, issue($, "unexpected_colon"))),
+          optional(value($, "value", context)),
         ),
         absent($, "value"),
       ),
     );
 }
-for (const context of ["list", "both"]) {
-  containerRules[`_list_${context}`] = ($) =>
-    seq(
-      field("opening", "["),
-      optional($[`_list_start_${context}`]),
-      closing($, "list", context),
-    );
-  containerRules[`_list_start_${context}`] = ($) =>
-    choice(
-      seq(value($, "element", context), optional($[`_list_after_${context}`])),
-      seq(
+for (const context of contextsFor("list")) {
+  for (const kind of context.includes("dictionary")
+    ? ["list", "filters"]
+    : ["list"]) {
+    containerRules[`_${kind}_${context}`] = ($) =>
+      sequence(
+        alias($._list_open, "["),
         choice(
           issue($, "unexpected_comma", "unexpected_colon"),
           $._bad_source,
-          ...stray($, "list", context),
+          ...stray($, context),
         ),
-        optional($[`_list_start_${context}`]),
-      ),
-    );
-  containerRules[`_list_after_${context}`] = ($) =>
-    choice(
-      seq(
+        $[`_${kind}_segment_${context}`],
+        closing($, "list", context),
+      );
+    containerRules[`_${kind}_segment_${context}`] = ($) =>
+      segment(
+        $,
+        kind === "list"
+          ? value($, "element", context)
+          : choice(
+              value($, "element", context),
+              field("element", alias($[`_filter_pair_${context}`], $.list)),
+            ),
+        choice($._bad_source, ...stray($, context)),
         choice(",", issue($, "unexpected_colon")),
-        optional($[`_list_start_${context}`]),
-      ),
+      );
+  }
+  if (context.includes("dictionary")) {
+    containerRules[`_filter_pair_${context}`] = ($) =>
       seq(
-        absent($, "comma"),
-        value($, "element", context),
-        optional($[`_list_after_${context}`]),
-      ),
-      seq(
-        choice($._bad_source, ...stray($, "list", context)),
-        optional($[`_list_after_${context}`]),
-      ),
-    );
+        field("opening", alias($._filter_open, "[")),
+        field("element", $.string),
+        ",",
+        field("element", alias($._pattern_string, $.string)),
+        optional(","),
+        closing($, "list", context),
+      );
+  }
 }
-const digits = ($) =>
-  choice(
-    field("digits", alias($._digits, $.integer_digits)),
-    issue($, "invalid_integer"),
+
+const digitPatterns = {
+  decimal: /[0-9]+/,
+  binary: /[01]+/,
+  octal: /[0-7]+/,
+  hex: /[0-9a-fA-F]+/,
+};
+const digits = ($, base) =>
+  field("digits", alias(digitPatterns[base], $[`${base}_digits`]));
+const digitGroups = ($, base) =>
+  seq(digits($, base), repeat($[`_${base}_group`]));
+
+function basedInteger($, letter, base) {
+  return seq(
+    field("prefix", choice(`0${letter}`, `0${letter.toUpperCase()}`)),
+    optional("_"),
+    digitGroups($, base),
   );
+}
+
 const continuationNewline = ($) =>
   choice(
     $._line_continuation_end,
-    seq($._terminal_continuation_newline, issue($, "eof_continuation_content")),
+    seq(
+      $._terminal_continuation_newline,
+      issue($, "eof_line_continuation_content"),
+    ),
   );
+
+const expansionPhase = ($) =>
+  field(
+    "phase",
+    choice(alias($._early, "<"), alias($._late, ">"), alias($._latelate, "^")),
+  );
+const expansionParenthesis = ($) =>
+  seq(
+    optional(field("list", alias($._list_marker, "@"))),
+    field("opening", alias($._expansion_open, "(")),
+  );
+
+const stringClose = ($) =>
+  field("closing", alias($._string_end, $.string_delimiter));
+const stringEnd = ($) => choice(stringClose($), absent($, "string_close"));
+
+function literal($, body) {
+  return choice(
+    body,
+    seq(
+      field("prefix", $.string_prefix),
+      choice(body, issue($, "eof_string_open")),
+    ),
+    seq(issue($, "invalid_prefix"), $._plain_body),
+  );
+}
+
+function stringBody($, ...expansions) {
+  return seq(
+    field("opening", alias($._string_start, $.string_delimiter)),
+    repeat(
+      choice(
+        field(
+          "content",
+          choice(
+            $.string_content,
+            $.escape_sequence,
+            $.raw_escape,
+            $.escape_fragment,
+            $.format_field,
+            alias($._field_parts, $.format_field),
+            ...expansions,
+          ),
+        ),
+        issue(
+          $,
+          "invalid_escape",
+          "incomplete_escape",
+          "invalid_unicode_escape",
+          "invalid_format_field",
+          "incomplete_format_field",
+          "invalid_split_field",
+          "incomplete_split_field",
+          "invalid_character",
+          "invalid_encoding",
+        ),
+      ),
+    ),
+    stringEnd($),
+  );
+}
+
+const sourcesKey = ($) =>
+  field("literal", alias($._sources_literal, $.string_literal));
 
 export default grammar({
   name: "gyp",
 
-  extras: ($) => [$._layout, $.comment, $.line_continuation],
+  conflicts: ($) => [
+    [$._filters_key, $._addition_key],
+    [$._atom_parenthesis, $._body_non_dictionary_root_parenthesis],
+    [$._atom_parenthesis, $._root_value_parenthesis],
+    [$._root_value_parenthesis, $._group_parenthesis],
+    [$._value_parenthesis, $._body_non_dictionary_root_parenthesis],
+    [$._reason_missing_value, $._body_empty_root_group],
+  ],
+
+  extras: ($) => [
+    $._layout,
+    $.comment,
+    $.line_continuation,
+    $._pattern_continuation,
+  ],
 
   externals: ($) => [
     $.string_prefix,
     $._string_start,
+    $._sources_start,
+    $._list_open,
+    $._filter_open,
+    $._filters_end,
+    $._items_end,
+    $._pattern_start,
+    ...patternTokens($),
+    ...lexicalIssues.map(([id]) => $[`_${id}`]),
     $._string_end,
     $.string_content,
     $.escape_sequence,
@@ -291,45 +873,41 @@ export default grammar({
     $._line_continuation_start,
     $._line_continuation_end,
     $._line_continuation_recovery_end,
-    $._digits,
-    $._invalid_value,
-    $._unexpected_token,
-    $._invalid_character,
-    $._invalid_encoding,
-    $._invalid_integer,
-    $._invalid_prefix,
-    $._invalid_escape,
-    $._incomplete_escape,
+    $._integer_start,
+    $._integer_end,
+    $.boolean,
+    $._add,
+    $.format_field,
+    $._split_field,
+    $._invalid_split_field,
+    $._incomplete_split_field,
+    $._field_text,
+    $._field_end,
     $._invalid_unicode_escape,
-    $._missing_dictionary,
-    $._missing_key,
-    $._missing_colon,
-    $._eof_colon,
-    $._missing_value,
-    $._eof_value,
-    $._missing_digits,
-    $._eof_digits,
-    $._missing_dictionary_close,
-    $._eof_dictionary_close,
-    $._missing_list_close,
-    $._eof_list_close,
-    $._missing_string_close,
-    $._eof_string_close,
-    $._missing_comma,
-    $._eof_comma,
-    $._eof_string_open,
-    $._invalid_line_continuation,
-    $._eof_line_continuation,
+    ...Object.keys(strays).map((name) => $[`_${name}`]),
     $._colon,
     $._layout,
-    $._invalid_indentation,
-    $._eof_indentation,
     $._root_begin,
     $._root_end,
+    $._root_group_end,
+    $._operand_group_end,
+    ...kinds.map((kind) => $[`_join_${kind}`]),
+    $._join_end,
     $._terminal_continuation_newline,
-    $._eof_continuation_content,
     $._dictionary_bad_run,
     $._key_bad_run,
+    $._early,
+    $._late,
+    $._latelate,
+    $._command_marker,
+    $._list_marker,
+    $._expansion_open,
+    $._expansion_close,
+    $._body_paren,
+    $._inner_close,
+    $._name_text,
+    $._leading_space,
+    $._trailing_space,
     $._error_sentinel,
   ],
 
@@ -338,100 +916,317 @@ export default grammar({
       seq(
         repeat($._root_junk),
         choice(
-          seq(
-            $._root_begin,
-            choice(
-              field("body", container($, "dictionary", "root")),
-              issue($, "non_dictionary_root", "invalid_value"),
-            ),
-            $._root_end,
-          ),
-          issue($, "missing_dictionary"),
+          seq($._root_begin, $._root_value_root, $._root_end),
+          issue($, "eof_dictionary"),
         ),
         repeat(
           choice(
             seq(
               $._root_begin,
-              issue($, "extra_root_value", "invalid_value"),
+              choice(issue($, "extra_root_value"), invalidValue($)),
               $._root_end,
             ),
             $._root_junk,
           ),
         ),
       ),
+    ...Object.fromEntries(
+      rootContexts.map((context) => [
+        `_root_value_${context}`,
+        ($) =>
+          choice(
+            container($, "dictionary", context, "body"),
+            issue($, `non_dictionary_root_${context}`),
+            invalidValue($),
+            seq(
+              joined(
+                $,
+                "parenthesis",
+                context,
+                groupRule(
+                  $,
+                  choice(
+                    $._root_value_parenthesis,
+                    issue($, "eof_dictionary", "empty_root_group"),
+                  ),
+                  "parenthesis",
+                ),
+              ),
+              $._root_group_end,
+            ),
+          ),
+      ]),
+    ),
     _root_junk: ($) =>
       choice(
-        issue($, "invalid_indentation", "eof_indentation"),
+        violated($, "indentation"),
         seq(choice(issue($, "root_delimiter"), $._bad_source), $._root_end),
       ),
     _bad_source: ($) =>
       issue($, "unexpected_token", "invalid_character", "invalid_encoding"),
     _bad_run: ($) => repeat1($._bad_source),
-    string: ($) => prec.right(repeat1(field("literal", $.string_literal))),
-    string_literal: ($) =>
-      choice(
-        $._string_body,
-        seq(
-          field("prefix", $.string_prefix),
-          choice($._string_body, issue($, "eof_string_open")),
-        ),
-        seq(issue($, "invalid_prefix"), $._string_body),
-      ),
-    _string_body: ($) =>
+    string: ($) => repeat1(field("literal", $.string_literal)),
+    _key_string: ($) =>
+      repeat1(field("literal", alias($._key_literal, $.string_literal))),
+    _key_literal: ($) => literal($, $._plain_body),
+    string_literal: ($) => literal($, $._value_body),
+    _filters_key: ($) => sourcesKey($),
+    _addition_key: ($) => sourcesKey($),
+    _sources_literal: ($) =>
       seq(
-        field("opening", alias($._string_start, $.string_delimiter)),
-        repeat(
-          choice(
-            field(
-              "content",
-              choice(
-                $.string_content,
-                $.escape_sequence,
-                $.raw_escape,
-                $.escape_fragment,
-              ),
-            ),
-            issue(
-              $,
-              "invalid_escape",
-              "incomplete_escape",
-              "invalid_unicode_escape",
-              "invalid_character",
-              "invalid_encoding",
-            ),
+        optional(field("prefix", $.string_prefix)),
+        field("opening", alias($._sources_start, $.string_delimiter)),
+        field("content", $.string_content),
+        stringClose($),
+      ),
+    _pattern_string: ($) =>
+      field("literal", alias($._pattern_literal, $.string_literal)),
+    _pattern_literal: ($) =>
+      seq(
+        optional(field("prefix", $.string_prefix)),
+        field("opening", alias($._pattern_start, $.string_delimiter)),
+        optional(field("content", $.pattern)),
+        stringEnd($),
+      ),
+    _pattern_continuation: ($) => alias($._rx_continuation, $.escape_sequence),
+    pattern: ($) =>
+      choice(
+        rootBody($, false),
+        seq(repeat1(prologue($, false)), optional(rootBody($, false))),
+        seq(
+          repeat(prologue($, false)),
+          alias($._global_on, $.global_flags),
+          repeat(
+            choice(prologue($, true), alias($._global_on, $.global_flags)),
+          ),
+          optional(rootBody($, true)),
+        ),
+      ),
+    _global_keep: ($) => globalFlags($, "global_keep"),
+    _global_on: ($) => globalFlags($, "global_on"),
+    ...patternMode(false),
+    ...patternMode(true),
+    octal_escape: ($) =>
+      seq(
+        $._rx_octal_escape,
+        alias($._rx_backslash, "\\"),
+        field("digits", $.octal_digits),
+      ),
+    numeric_backreference: ($) =>
+      seq(
+        $._rx_numeric_backreference,
+        alias($._rx_backslash, "\\"),
+        field("group", alias($._rx_reference_digits, $.group_id)),
+      ),
+    hex_escape: ($) =>
+      seq(
+        $._rx_hex_escape,
+        alias($._rx_x, "\\x"),
+        field("digits", alias($._rx_hex_digits, $.hexadecimal_digits)),
+      ),
+    unicode_escape: ($) =>
+      seq(
+        $._rx_unicode_escape,
+        choice(
+          seq(
+            alias($._rx_u, "\\u"),
+            field("digits", alias($._rx_short_digits, $.hexadecimal_digits)),
+          ),
+          seq(
+            alias($._rx_upper_u, "\\U"),
+            field("digits", alias($._rx_long_digits, $.hexadecimal_digits)),
           ),
         ),
+      ),
+    named_unicode_escape: ($) =>
+      seq(
+        $._rx_named_unicode_escape,
+        alias($._rx_named, "\\N"),
+        field("opening", alias($._rx_name_open, "{")),
+        field("name", $.unicode_character_name),
+        field("closing", alias($._rx_name_close, "}")),
+      ),
+    quantifier: ($) =>
+      seq(
         choice(
-          field("closing", alias($._string_end, $.string_delimiter)),
-          absent($, "string_close"),
+          field(
+            "operator",
+            choice(
+              alias($._rx_star, "*"),
+              alias($._rx_plus, "+"),
+              alias($._rx_optional, "?"),
+            ),
+          ),
+          seq(
+            field("opening", alias($._rx_exact, "{")),
+            field("count", $.decimal_digits),
+            field("closing", alias($._rx_brace_close, "}")),
+          ),
+          seq(
+            field("opening", alias($._rx_interval, "{")),
+            optional(field("minimum", $.decimal_digits)),
+            alias($._rx_comma, ","),
+            optional(field("maximum", $.decimal_digits)),
+            field("closing", alias($._rx_brace_close, "}")),
+          ),
+        ),
+        optional(
+          field(
+            "modifier",
+            choice(alias($._rx_lazy, "?"), alias($._rx_possessive, "+")),
+          ),
+        ),
+      ),
+    character_class: ($) =>
+      seq(
+        field("opening", alias($._rx_class_open, "[")),
+        optional(alias($._rx_negation, "^")),
+        repeat(choice(member($), $.class_range, $._bad_class_escape)),
+        choice(
+          field("closing", alias($._rx_class_close, "]")),
+          absent($, "regex_class_close"),
+        ),
+      ),
+    class_range: ($) =>
+      seq(
+        member($, "start"),
+        choice(
+          field("operator", alias($._rx_range, "-")),
+          violated($, "regex_range"),
+        ),
+        choice(member($, "end"), $._bad_class_escape),
+      ),
+    _bad_class_escape: ($) => wholeEscape($, violated($, "regex_escape")),
+    named_backreference: ($) =>
+      seq(
+        ...header($, "reference", "?P="),
+        field("name", $.group_name),
+        groupClose($),
+      ),
+    comment_group: ($) =>
+      seq(
+        ...header($, "comment", "?#"),
+        optional(alias($._rx_comment_text, $.comment_content)),
+        optional(violated($, "regex_escape")),
+        groupEnd($),
+      ),
+    _plain_body: ($) => stringBody($),
+    ...Object.fromEntries(
+      ["", "invalid_", "incomplete_"].flatMap((prefix) => [
+        [
+          `_${prefix}field_head`,
+          ($) => seq($[`_${prefix}split_field`], optional($._field_text)),
+        ],
+        [
+          `_${prefix}field_parts`,
+          ($) =>
+            seq(
+              field(
+                "content",
+                alias($[`_${prefix}field_head`], $.format_field_fragment),
+              ),
+              $._field_tail,
+            ),
+        ],
+      ]),
+    ),
+    _field_tail: ($) => seq(repeat1($._field_segment), $._field_end),
+    _field_segment: ($) =>
+      seq(
+        badCharacter($),
+        optional(
+          field("content", alias($._field_text, $.format_field_fragment)),
+        ),
+      ),
+    _value_body: ($) =>
+      stringBody($, $.variable_expansion, $.command_expansion),
+    variable_expansion: ($) =>
+      seq(
+        expansionPhase($),
+        expansionParenthesis($),
+        optional(alias($._leading_space, $.string_content)),
+        optional(
+          seq(
+            field("name", $.variable_name),
+            optional(alias($._trailing_space, $.string_content)),
+          ),
+        ),
+        field("closing", alias($._expansion_close, ")")),
+      ),
+    variable_name: ($) => repeat1($._name_part),
+    _name_part: ($) =>
+      choice(
+        alias($._name_text, $.string_content),
+        $.raw_escape,
+        $.escape_sequence,
+        seq(
+          alias($._body_paren, $.string_content),
+          repeat($._name_part),
+          alias($._inner_close, $.string_content),
+        ),
+      ),
+    command_expansion: ($) =>
+      seq(
+        expansionPhase($),
+        field("command", alias($._command_marker, "!")),
+        expansionParenthesis($),
+        repeat($._command_part),
+        field("closing", alias($._expansion_close, ")")),
+      ),
+    _command_part: ($) =>
+      choice(
+        field(
+          "content",
+          choice(
+            $.string_content,
+            $.raw_escape,
+            $.escape_sequence,
+            $.variable_expansion,
+            $.command_expansion,
+          ),
+        ),
+        seq(
+          field("content", alias($._body_paren, $.string_content)),
+          repeat($._command_part),
+          field("content", alias($._inner_close, $.string_content)),
         ),
       ),
     integer: ($) =>
       choice(
-        digits($),
+        $._integer_literal,
         seq(
-          field("sign", choice("+", "-")),
+          signs(),
           choice(
-            digits($),
+            $._integer_literal,
             prec.right(
-              seq(
-                repeat1(issue($, "invalid_character", "invalid_encoding")),
-                optional(digits($)),
-              ),
+              seq(repeat1(badCharacter($)), optional($._integer_literal)),
             ),
             absent($, "digits"),
           ),
         ),
       ),
+    _integer_literal: ($) =>
+      choice(
+        seq($._integer_start, $._integer_body, $._integer_end),
+        violated($, "integer"),
+      ),
+    _integer_body: ($) =>
+      choice(
+        digitGroups($, "decimal"),
+        basedInteger($, "b", "binary"),
+        basedInteger($, "o", "octal"),
+        basedInteger($, "x", "hex"),
+      ),
+    ...Object.fromEntries(
+      Object.keys(digitPatterns).map((base) => [
+        `_${base}_group`,
+        ($) => seq("_", digits($, base)),
+      ]),
+    ),
     comment: ($) =>
       seq(
         alias($._comment_start, "#"),
-        repeat(
-          choice(
-            $.comment_content,
-            issue($, "invalid_character", "invalid_encoding"),
-          ),
-        ),
+        repeat(choice($.comment_content, badCharacter($))),
         $._comment_end,
       ),
     line_continuation: ($) =>
@@ -440,10 +1235,10 @@ export default grammar({
         choice(
           continuationNewline($),
           seq(
-            repeat1(issue($, "invalid_character", "invalid_encoding")),
+            repeat1(badCharacter($)),
             choice(continuationNewline($), $._line_continuation_recovery_end),
           ),
-          issue($, "invalid_line_continuation", "eof_line_continuation"),
+          absent($, "line_continuation_newline"),
         ),
       ),
     ...containerRules,

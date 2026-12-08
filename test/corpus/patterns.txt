@@ -1,0 +1,244 @@
+==================
+Static include and exclude patterns retain literal dots inside the GYP string
+==================
+{'sources/': [['exclude', r'\.'], ['include', '\\.']]}
+---
+
+(source_file
+  body: (dictionary
+    entry: (entry
+      key: (string
+        literal: (string_literal
+          opening: (string_delimiter)
+          content: (string_content)
+          closing: (string_delimiter)))
+      value: (list
+        element: (list
+          element: (string
+            literal: (string_literal
+              opening: (string_delimiter)
+              content: (string_content)
+              closing: (string_delimiter)))
+          element: (string
+            literal: (string_literal
+              prefix: (string_prefix)
+              opening: (string_delimiter)
+              content: (pattern
+                body: (alternation
+                  (concatenation
+                    (literal_escape))))
+              closing: (string_delimiter))))
+        element: (list
+          element: (string
+            literal: (string_literal
+              opening: (string_delimiter)
+              content: (string_content)
+              closing: (string_delimiter)))
+          element: (string
+            literal: (string_literal
+              opening: (string_delimiter)
+              content: (pattern
+                body: (alternation
+                  (concatenation
+                    (literal_escape))))
+              closing: (string_delimiter))))))))
+
+==================
+A source suffix keeps its alternatives, literal dot and end anchor
+==================
+{'sources/': [['exclude', r'_(linux|mac)\.cc$']]}
+---
+
+(source_file
+  body: (dictionary
+    entry: (entry
+      key: (string
+        literal: (string_literal
+          opening: (string_delimiter)
+          content: (string_content)
+          closing: (string_delimiter)))
+      value: (list
+        element: (list
+          element: (string
+            literal: (string_literal
+              opening: (string_delimiter)
+              content: (string_content)
+              closing: (string_delimiter)))
+          element: (string
+            literal: (string_literal
+              prefix: (string_prefix)
+              opening: (string_delimiter)
+              content: (pattern
+                body: (alternation
+                  (concatenation
+                    (literal_character)
+                    (capturing_group
+                      body: (alternation
+                        (concatenation
+                          (literal_character)
+                          (literal_character)
+                          (literal_character)
+                          (literal_character)
+                          (literal_character))
+                        (concatenation
+                          (literal_character)
+                          (literal_character)
+                          (literal_character))))
+                    (literal_escape)
+                    (literal_character)
+                    (literal_character)
+                    (end_anchor))))
+              closing: (string_delimiter))))))))
+
+==================
+An unclosed set retains its members and the next filter
+==================
+{'sources/': [['exclude', r'[ab'], ['include', r'^']]}
+---
+
+(source_file
+  body: (dictionary
+    entry: (entry
+      key: (string
+        literal: (string_literal
+          opening: (string_delimiter)
+          content: (string_content)
+          closing: (string_delimiter)))
+      value: (list
+        element: (list
+          element: (string
+            literal: (string_literal
+              opening: (string_delimiter)
+              content: (string_content)
+              closing: (string_delimiter)))
+          element: (string
+            literal: (string_literal
+              prefix: (string_prefix)
+              opening: (string_delimiter)
+              content: (pattern
+                body: (alternation
+                  (concatenation
+                    (character_class
+                      (class_character)
+                      (class_character)
+                      issue: (syntax_issue
+                        (invalid_syntax
+                          (missing_regex_class_close)))))))
+              closing: (string_delimiter))))
+        element: (list
+          element: (string
+            literal: (string_literal
+              opening: (string_delimiter)
+              content: (string_content)
+              closing: (string_delimiter)))
+          element: (string
+            literal: (string_literal
+              prefix: (string_prefix)
+              opening: (string_delimiter)
+              content: (pattern
+                body: (alternation
+                  (concatenation
+                    (start_anchor))))
+              closing: (string_delimiter))))))))
+
+==================
+Counted class ranges and scoped verbose layout retain their operands
+==================
+{'sources/': [['include', r'[a-z]{2,3}+'], ['exclude', r'(?x:a b)c d']]}
+---
+
+(source_file
+  body: (dictionary
+    entry: (entry
+      key: (string
+        literal: (string_literal
+          opening: (string_delimiter)
+          content: (string_content)
+          closing: (string_delimiter)))
+      value: (list
+        element: (list
+          element: (string
+            literal: (string_literal
+              opening: (string_delimiter)
+              content: (string_content)
+              closing: (string_delimiter)))
+          element: (string
+            literal: (string_literal
+              prefix: (string_prefix)
+              opening: (string_delimiter)
+              content: (pattern
+                body: (alternation
+                  (concatenation
+                    (repetition
+                      operand: (character_class
+                        (class_range
+                          start: (class_character)
+                          end: (class_character)))
+                      quantifier: (quantifier
+                        minimum: (decimal_digits)
+                        maximum: (decimal_digits))))))
+              closing: (string_delimiter))))
+        element: (list
+          element: (string
+            literal: (string_literal
+              opening: (string_delimiter)
+              content: (string_content)
+              closing: (string_delimiter)))
+          element: (string
+            literal: (string_literal
+              prefix: (string_prefix)
+              opening: (string_delimiter)
+              content: (pattern
+                body: (alternation
+                  (concatenation
+                    (scoped_flags_group
+                      enable: (flag_set)
+                      body: (alternation
+                        (concatenation
+                          (literal_character)
+                          (verbose_whitespace)
+                          (literal_character))))
+                    (literal_character)
+                    (literal_character)
+                    (literal_character))))
+              closing: (string_delimiter))))))))
+
+==================
+Layout and an invalid operand stay inside their repetition
+==================
+{'sources/': [['include', r'a(?#c)+\q*']]}
+---
+
+(source_file
+  body: (dictionary
+    entry: (entry
+      key: (string
+        literal: (string_literal
+          opening: (string_delimiter)
+          content: (string_content)
+          closing: (string_delimiter)))
+      value: (list
+        element: (list
+          element: (string
+            literal: (string_literal
+              opening: (string_delimiter)
+              content: (string_content)
+              closing: (string_delimiter)))
+          element: (string
+            literal: (string_literal
+              prefix: (string_prefix)
+              opening: (string_delimiter)
+              content: (pattern
+                body: (alternation
+                  (concatenation
+                    (repetition
+                      operand: (literal_character)
+                      (comment_group
+                        (comment_content))
+                      quantifier: (quantifier))
+                    (repetition
+                      issue: (syntax_issue
+                        (invalid_syntax
+                          (invalid_regex_escape)))
+                      quantifier: (quantifier)))))
+              closing: (string_delimiter))))))))

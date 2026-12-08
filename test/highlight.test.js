@@ -130,7 +130,11 @@ function assertCaptures(source, actual, ranges) {
 }
 
 const captureNames = [
+  "boolean",
+  "character.special",
   "comment",
+  "keyword.modifier",
+  "label",
   "number",
   "operator",
   "property",
@@ -139,6 +143,9 @@ const captureNames = [
   "punctuation.special",
   "string",
   "string.escape",
+  "string.regexp",
+  "string.special.symbol",
+  "variable",
 ];
 let highlight;
 
@@ -173,6 +180,128 @@ function assertCommand(arguments_) {
 }
 
 const finalCaptureCases = [
+  {
+    name: "grouped roots, boolean operands and integer additions",
+    source: "({'k':-False+(0xE)})",
+    captures: [
+      [0, 2, "punctuation.bracket"],
+      [2, 3, "punctuation.delimiter"],
+      [3, 4, "property"],
+      [4, 6, "punctuation.delimiter"],
+      [6, 7, "operator"],
+      [7, 12, "boolean"],
+      [12, 13, "operator"],
+      [13, 14, "punctuation.bracket"],
+      [14, 17, "number"],
+      [17, 20, "punctuation.bracket"],
+    ],
+  },
+  {
+    name: "integer prefixes, separators and digit runs are numbers only in valid literals",
+    source: "{'':-0xFF_FF+0b_1+0O7+1_000+0x_}",
+    captures: [
+      [0, 1, "punctuation.bracket"],
+      [1, 4, "punctuation.delimiter"],
+      [4, 5, "operator"],
+      [5, 12, "number"],
+      [12, 13, "operator"],
+      [13, 17, "number"],
+      [17, 18, "operator"],
+      [18, 21, "number"],
+      [21, 22, "operator"],
+      [22, 27, "number"],
+      [27, 28, "operator"],
+      [31, 32, "punctuation.bracket"],
+    ],
+  },
+  {
+    name: "only direct string keys highlight literal contents as properties",
+    source: "{'a' 'b':0,('c'):1,'d'+'e':2}",
+    captures: [
+      [0, 1, "punctuation.bracket"],
+      [1, 2, "punctuation.delimiter"],
+      [2, 3, "property"],
+      [3, 4, "punctuation.delimiter"],
+      [5, 6, "punctuation.delimiter"],
+      [6, 7, "property"],
+      [7, 9, "punctuation.delimiter"],
+      [9, 10, "number"],
+      [10, 11, "punctuation.delimiter"],
+      [11, 12, "punctuation.bracket"],
+      [12, 13, "punctuation.delimiter"],
+      [13, 14, "string"],
+      [14, 15, "punctuation.delimiter"],
+      [15, 16, "punctuation.bracket"],
+      [16, 17, "punctuation.delimiter"],
+      [17, 18, "number"],
+      [18, 20, "punctuation.delimiter"],
+      [20, 21, "string"],
+      [21, 22, "punctuation.delimiter"],
+      [22, 23, "operator"],
+      [23, 24, "punctuation.delimiter"],
+      [24, 25, "string"],
+      [25, 27, "punctuation.delimiter"],
+      [27, 28, "number"],
+      [28, 29, "punctuation.bracket"],
+    ],
+  },
+  {
+    name: "adjacent expansions, nested variable, name escape and incomplete suffix",
+    source: String.raw`{'<(k)':'<!(f(<(x)))>( y\x62 )<(u'}`,
+    captures: [
+      [0, 1, "punctuation.bracket"],
+      [1, 2, "punctuation.delimiter"],
+      [2, 6, "property"],
+      [6, 9, "punctuation.delimiter"],
+      [9, 12, "punctuation.special"],
+      [12, 14, "string"],
+      [14, 16, "punctuation.special"],
+      [16, 17, "variable"],
+      [17, 18, "punctuation.special"],
+      [18, 19, "string"],
+      [19, 20, "punctuation.special"],
+      [20, 22, "punctuation.special"],
+      [22, 23, "string"],
+      [23, 24, "variable"],
+      [24, 28, "string.escape"],
+      [28, 29, "string"],
+      [29, 30, "punctuation.special"],
+      [30, 33, "string"],
+      [33, 34, "punctuation.delimiter"],
+      [34, 35, "punctuation.bracket"],
+    ],
+  },
+  {
+    name: "the same caret starts a list expansion in sources and a regex in sources/",
+    source: "{'sources':['^@(x)'],'sources/':[['include','^@(x)']]}",
+    captures: [
+      [0, 1, "punctuation.bracket"],
+      [1, 2, "punctuation.delimiter"],
+      [2, 9, "property"],
+      [9, 11, "punctuation.delimiter"],
+      [11, 12, "punctuation.bracket"],
+      [12, 13, "punctuation.delimiter"],
+      [13, 16, "punctuation.special"],
+      [16, 17, "variable"],
+      [17, 18, "punctuation.special"],
+      [18, 19, "punctuation.delimiter"],
+      [19, 20, "punctuation.bracket"],
+      [20, 22, "punctuation.delimiter"],
+      [22, 30, "property"],
+      [30, 32, "punctuation.delimiter"],
+      [32, 34, "punctuation.bracket"],
+      [34, 35, "punctuation.delimiter"],
+      [35, 42, "string"],
+      [42, 45, "punctuation.delimiter"],
+      [45, 46, "operator"],
+      [46, 47, "string.regexp"],
+      [47, 48, "punctuation.bracket"],
+      [48, 49, "string.regexp"],
+      [49, 50, "punctuation.bracket"],
+      [50, 51, "punctuation.delimiter"],
+      [51, 54, "punctuation.bracket"],
+    ],
+  },
   {
     name: "punctuation, literals, comments and line continuation",
     source: "{'a': -2} #x\n\\\n",
@@ -334,6 +463,42 @@ test("CRLF continuation captures exclude both newline bytes", () => {
   assert.deepEqual(
     captures("{}\\\r\n").filter(({ name }) => name === "punctuation.special"),
     [{ name: "punctuation.special", start: [0, 2], end: [0, 3] }],
+  );
+});
+
+test("regex literals, escapes, negated classes, counts and comments have distinct leaf captures", () => {
+  const source = String.raw`{'sources/': [['exclude', 'a\\.[^b]{2,3}(?#inside)']]} # outside`;
+  const start = source.indexOf("a\\\\");
+  const end = source.indexOf("'", start);
+  const ranges = captures(source).filter(
+    ({ name, start: [, column] }) =>
+      (column >= start && column < end) || name === "comment",
+  );
+  assert.deepEqual(
+    ranges.map(({ name, start: [, from], end: [, to] }) => [
+      source.slice(from, to),
+      name,
+    ]),
+    [
+      ["a", "string.regexp"],
+      ["\\\\.", "string.escape"],
+      ["[", "punctuation.bracket"],
+      ["^", "operator"],
+      ["b", "string.regexp"],
+      ["]", "punctuation.bracket"],
+      ["{", "punctuation.bracket"],
+      ["2", "number"],
+      [",", "punctuation.delimiter"],
+      ["3", "number"],
+      ["}", "punctuation.bracket"],
+      ["(", "punctuation.bracket"],
+      ["?", "punctuation.special"],
+      ["#", "comment"],
+      ["inside", "comment"],
+      [")", "punctuation.bracket"],
+      ["#", "comment"],
+      [" outside", "comment"],
+    ],
   );
 });
 

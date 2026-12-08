@@ -13,7 +13,7 @@ String key and signed integer
           content: (string_content)
           closing: (string_delimiter)))
       value: (integer
-        digits: (integer_digits)))))
+        digits: (decimal_digits)))))
 
 ==================
 Continued blank lines discard indentation before the dictionary
@@ -54,7 +54,7 @@ List elements and trailing commas
           closing: (string_delimiter)))
       value: (list
         element: (integer
-          digits: (integer_digits))
+          digits: (decimal_digits))
         element: (dictionary)))))
 
 ==================
@@ -72,9 +72,9 @@ All zero decimal integers retain digits after either sign
           closing: (string_delimiter)))
       value: (list
         element: (integer
-          digits: (integer_digits))
+          digits: (decimal_digits))
         element: (integer
-          digits: (integer_digits))))))
+          digits: (decimal_digits))))))
 
 ==================
 Missing colon retains key and value
@@ -93,7 +93,7 @@ Missing colon retains key and value
         (invalid_syntax
           (missing_colon)))
       value: (integer
-        digits: (integer_digits)))))
+        digits: (decimal_digits)))))
 
 ==================
 Bad source after a key starts the value unless followed by a colon
@@ -116,7 +116,7 @@ Bad source after a key starts the value unless followed by a colon
         (invalid_syntax
           (unexpected_token)))
       value: (integer
-        digits: (integer_digits)))
+        digits: (decimal_digits)))
     entry: (entry
       key: (string
         literal: (string_literal
@@ -139,7 +139,7 @@ Bad source after a key starts the value unless followed by a colon
         (invalid_syntax
           (unexpected_token)))
       value: (integer
-        digits: (integer_digits)))))
+        digits: (decimal_digits)))))
 
 ==================
 A bad source run after a key can gain its colon through EOF appends
@@ -253,7 +253,7 @@ Missing key retains colon and value
         (invalid_syntax
           (missing_key)))
       value: (integer
-        digits: (integer_digits)))))
+        digits: (decimal_digits)))))
 
 ==================
 Integer key retains its structure within the issue
@@ -268,9 +268,9 @@ Integer key retains its structure within the issue
         (invalid_syntax
           (non_string_key
             (integer
-              digits: (integer_digits)))))
+              digits: (decimal_digits)))))
       value: (integer
-        digits: (integer_digits)))))
+        digits: (decimal_digits)))))
 
 ==================
 List at root retains its structure within the issue
@@ -284,7 +284,7 @@ List at root retains its structure within the issue
       (non_dictionary_root
         (list
           element: (integer
-            digits: (integer_digits)))))))
+            digits: (decimal_digits)))))))
 
 ==================
 Missing list comma retains both elements
@@ -301,12 +301,12 @@ Missing list comma retains both elements
           closing: (string_delimiter)))
       value: (list
         element: (integer
-          digits: (integer_digits))
+          digits: (decimal_digits))
         issue: (syntax_issue
           (invalid_syntax
             (missing_comma)))
         element: (integer
-          digits: (integer_digits))))))
+          digits: (decimal_digits))))))
 
 ==================
 Mismatched close remains owned by the dictionary
@@ -323,7 +323,7 @@ Mismatched close remains owned by the dictionary
           closing: (string_delimiter)))
       value: (list
         element: (integer
-          digits: (integer_digits))
+          digits: (decimal_digits))
         issue: (syntax_issue
           (invalid_syntax
             (missing_list_close)))))))
@@ -341,7 +341,7 @@ Extra comma remains a dictionary issue
         (unexpected_comma)))))
 
 ==================
-Bare values and nondecimal numeric forms remain separate list issues
+Boolean and integer forms retain distinct fields beside malformed numbers
 ==================
 {'': [True, 0xff, 012, 1_000, 1.5, -]}
 ---
@@ -354,21 +354,16 @@ Bare values and nondecimal numeric forms remain separate list issues
           opening: (string_delimiter)
           closing: (string_delimiter)))
       value: (list
-        issue: (syntax_issue
-          (invalid_syntax
-            (invalid_value)))
+        element: (boolean)
+        element: (integer
+          digits: (hex_digits))
         element: (integer
           issue: (syntax_issue
             (invalid_syntax
               (invalid_integer))))
         element: (integer
-          issue: (syntax_issue
-            (invalid_syntax
-              (invalid_integer))))
-        element: (integer
-          issue: (syntax_issue
-            (invalid_syntax
-              (invalid_integer))))
+          digits: (decimal_digits)
+          digits: (decimal_digits))
         element: (integer
           issue: (syntax_issue
             (invalid_syntax
@@ -411,7 +406,7 @@ An extra colon before the value preserves the entry
         (invalid_syntax
           (unexpected_token)))
       value: (integer
-        digits: (integer_digits)))))
+        digits: (decimal_digits)))))
 
 ==================
 An extra colon does not satisfy the missing value
@@ -451,7 +446,7 @@ Bad source before a container or signed value keeps the value in the entry
           (unexpected_token)))
       value: (list
         element: (integer
-          digits: (integer_digits))))
+          digits: (decimal_digits))))
     entry: (entry
       key: (string
         literal: (string_literal
@@ -473,7 +468,7 @@ Bad source before a container or signed value keeps the value in the entry
         (invalid_syntax
           (unexpected_token)))
       value: (integer
-        digits: (integer_digits)))
+        digits: (decimal_digits)))
     entry: (entry
       key: (string
         literal: (string_literal
@@ -483,7 +478,7 @@ Bad source before a container or signed value keeps the value in the entry
         (invalid_syntax
           (unexpected_token)))
       value: (integer
-        digits: (integer_digits)))))
+        digits: (decimal_digits)))))
 
 ==================
 A bad source run before a colon belongs entirely to its entry
@@ -502,7 +497,7 @@ A bad source run before a colon belongs entirely to its entry
         (invalid_syntax
           (unexpected_token)))
       value: (integer
-        digits: (integer_digits)))
+        digits: (decimal_digits)))
     issue: (syntax_issue
       (invalid_syntax
         (missing_comma)))
@@ -512,7 +507,7 @@ A bad source run before a colon belongs entirely to its entry
           opening: (string_delimiter)
           closing: (string_delimiter)))
       value: (integer
-        digits: (integer_digits)))
+        digits: (decimal_digits)))
     entry: (entry
       issue: (syntax_issue
         (invalid_syntax
@@ -542,7 +537,7 @@ A bad source run before a colon belongs entirely to its entry
         (invalid_syntax
           (unexpected_token)))
       value: (integer
-        digits: (integer_digits)))))
+        digits: (decimal_digits)))))
 
 ==================
 Invalid list separators preserve elements without missing comma duplicates
@@ -562,12 +557,12 @@ Invalid list separators preserve elements without missing comma duplicates
           (invalid_syntax
             (unexpected_token)))
         element: (integer
-          digits: (integer_digits))
+          digits: (decimal_digits))
         issue: (syntax_issue
           (invalid_syntax
             (unexpected_token)))
         element: (integer
-          digits: (integer_digits))
+          digits: (decimal_digits))
         issue: (syntax_issue
           (invalid_syntax
             (unexpected_token)))))))
@@ -651,7 +646,7 @@ A stray list close keeps later entries in the open dictionary
           content: (string_content)
           closing: (string_delimiter)))
       value: (integer
-        digits: (integer_digits)))
+        digits: (decimal_digits)))
     issue: (syntax_issue
       (invalid_syntax
         (unexpected_token)))
@@ -662,7 +657,7 @@ A stray list close keeps later entries in the open dictionary
           content: (string_content)
           closing: (string_delimiter)))
       value: (integer
-        digits: (integer_digits)))))
+        digits: (decimal_digits)))))
 
 ==================
 A stray close in nested dictionaries stays in the innermost dictionary
@@ -686,7 +681,7 @@ A stray close in nested dictionaries stays in the innermost dictionary
               content: (string_content)
               closing: (string_delimiter)))
           value: (integer
-            digits: (integer_digits)))
+            digits: (decimal_digits)))
         issue: (syntax_issue
           (invalid_syntax
             (unexpected_token)))
@@ -697,7 +692,7 @@ A stray close in nested dictionaries stays in the innermost dictionary
               content: (string_content)
               closing: (string_delimiter)))
           value: (integer
-            digits: (integer_digits)))))))
+            digits: (decimal_digits)))))))
 
 ==================
 A stray close ends the entry and preserves its independent missing requirements
@@ -729,7 +724,7 @@ A stray close ends the entry and preserves its independent missing requirements
           content: (string_content)
           closing: (string_delimiter)))
       value: (integer
-        digits: (integer_digits)))))
+        digits: (decimal_digits)))))
 
 ==================
 A stray dictionary close keeps later elements in nested root lists
@@ -744,14 +739,14 @@ A stray dictionary close keeps later elements in nested root lists
         (list
           element: (list
             element: (integer
-              digits: (integer_digits))
+              digits: (decimal_digits))
             issue: (syntax_issue
               (invalid_syntax
                 (unexpected_token)))
             element: (integer
-              digits: (integer_digits)))
+              digits: (decimal_digits)))
           element: (integer
-            digits: (integer_digits)))))))
+            digits: (decimal_digits)))))))
 
 ==================
 An ancestor list close ends every intervening dictionary before the next outer entry
@@ -783,7 +778,7 @@ An ancestor list close ends every intervening dictionary before the next outer e
                     content: (string_content)
                     closing: (string_delimiter)))
                 value: (integer
-                  digits: (integer_digits)))
+                  digits: (decimal_digits)))
               issue: (syntax_issue
                 (invalid_syntax
                   (missing_dictionary_close)))))
@@ -797,7 +792,7 @@ An ancestor list close ends every intervening dictionary before the next outer e
           content: (string_content)
           closing: (string_delimiter)))
       value: (integer
-        digits: (integer_digits)))))
+        digits: (decimal_digits)))))
 
 ==================
 A stray close does not supply a missing comma between entries
@@ -814,7 +809,7 @@ A stray close does not supply a missing comma between entries
           content: (string_content)
           closing: (string_delimiter)))
       value: (integer
-        digits: (integer_digits)))
+        digits: (decimal_digits)))
     issue: (syntax_issue
       (invalid_syntax
         (unexpected_token)))
@@ -828,7 +823,7 @@ A stray close does not supply a missing comma between entries
           content: (string_content)
           closing: (string_delimiter)))
       value: (integer
-        digits: (integer_digits)))))
+        digits: (decimal_digits)))))
 
 ==================
 Continued indentation is owned by the source without consuming the continuation
@@ -964,7 +959,7 @@ A root sign ends at an ordinary newline before independently indented digits
     (invalid_syntax
       (extra_root_value
         (integer
-          digits: (integer_digits))))))
+          digits: (decimal_digits))))))
 
 ==================
 A root sign joins following digits across an explicit line continuation
@@ -979,7 +974,7 @@ A root sign joins following digits across an explicit line continuation
       (non_dictionary_root
         (integer
           (line_continuation)
-          digits: (integer_digits))))))
+          digits: (decimal_digits))))))
 
 ==================
 A missing comma precedes the bad key source of the next confirmed entry
@@ -997,7 +992,7 @@ A missing comma precedes the bad key source of the next confirmed entry
           content: (string_content)
           closing: (string_delimiter)))
       value: (integer
-        digits: (integer_digits)))
+        digits: (decimal_digits)))
     issue: (syntax_issue
       (invalid_syntax
         (missing_comma)))
@@ -1011,7 +1006,7 @@ A missing comma precedes the bad key source of the next confirmed entry
         (invalid_syntax
           (unexpected_token)))
       value: (integer
-        digits: (integer_digits)))))
+        digits: (decimal_digits)))))
 
 ==================
 Bad source after a complete entry stays in the dictionary before a new valid key
@@ -1028,7 +1023,7 @@ Bad source after a complete entry stays in the dictionary before a new valid key
           content: (string_content)
           closing: (string_delimiter)))
       value: (integer
-        digits: (integer_digits)))
+        digits: (decimal_digits)))
     issue: (syntax_issue
       (invalid_syntax
         (unexpected_token)))
@@ -1045,7 +1040,7 @@ Bad source after a complete entry stays in the dictionary before a new valid key
           content: (string_content)
           closing: (string_delimiter)))
       value: (integer
-        digits: (integer_digits)))))
+        digits: (decimal_digits)))))
 
 ==================
 Bad source glued to a following bare word or number is not a key run
@@ -1062,7 +1057,7 @@ Bad source glued to a following bare word or number is not a key run
           content: (string_content)
           closing: (string_delimiter)))
       value: (integer
-        digits: (integer_digits)))
+        digits: (decimal_digits)))
     issue: (syntax_issue
       (invalid_syntax
         (unexpected_token)))
@@ -1074,7 +1069,7 @@ Bad source glued to a following bare word or number is not a key run
         (invalid_syntax
           (invalid_value)))
       value: (integer
-        digits: (integer_digits)))
+        digits: (decimal_digits)))
     entry: (entry
       key: (string
         literal: (string_literal
@@ -1082,7 +1077,7 @@ Bad source glued to a following bare word or number is not a key run
           content: (string_content)
           closing: (string_delimiter)))
       value: (integer
-        digits: (integer_digits)))
+        digits: (decimal_digits)))
     issue: (syntax_issue
       (invalid_syntax
         (unexpected_token)))
@@ -1094,9 +1089,9 @@ Bad source glued to a following bare word or number is not a key run
         (invalid_syntax
           (non_string_key
             (integer
-              digits: (integer_digits)))))
+              digits: (decimal_digits)))))
       value: (integer
-        digits: (integer_digits)))))
+        digits: (decimal_digits)))))
 
 ==================
 Separated bad sources after a separator remain in the value position of their entry
@@ -1119,7 +1114,7 @@ Separated bad sources after a separator remain in the value position of their en
         (invalid_syntax
           (unexpected_token)))
       value: (integer
-        digits: (integer_digits)))
+        digits: (decimal_digits)))
     entry: (entry
       key: (string
         literal: (string_literal
@@ -1136,4 +1131,44 @@ Separated bad sources after a separator remain in the value position of their en
         (invalid_syntax
           (unexpected_token)))
       value: (integer
-        digits: (integer_digits)))))
+        digits: (decimal_digits)))))
+
+==================
+Parentheses preserve the root dictionary and additions preserve their operands
+==================
+((
+  {('k' + 'ey'): [0x1E + --0b_1 + -(False), f'{2:03d}']}
+))
+---
+
+(source_file
+  body: (dictionary
+    entry: (entry
+      key: (parenthesized_expression
+        value: (binary_expression
+          left: (string
+            literal: (string_literal
+              opening: (string_delimiter)
+              content: (string_content)
+              closing: (string_delimiter)))
+          right: (string
+            literal: (string_literal
+              opening: (string_delimiter)
+              content: (string_content)
+              closing: (string_delimiter)))))
+      value: (list
+        element: (binary_expression
+          left: (binary_expression
+            left: (integer
+              digits: (hex_digits))
+            right: (integer
+              digits: (binary_digits)))
+          right: (unary_expression
+            operand: (parenthesized_expression
+              value: (boolean))))
+        element: (string
+          literal: (string_literal
+            prefix: (string_prefix)
+            opening: (string_delimiter)
+            content: (format_field)
+            closing: (string_delimiter)))))))

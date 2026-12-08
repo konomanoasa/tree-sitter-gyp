@@ -1,7 +1,422 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { issues, walk } from "./support/cst.js";
 import { parse, parseMany } from "./support/parser.js";
+
+test("Python group headers, flags and escape categories stay inside static patterns", () => {
+  const cases = [
+    ["^tag(x)|<dir/path(x)|<名(x)", ["start_anchor", "capturing_group"]],
+    [
+      "(?P<name>a)(?P=name)(?(name)b|c)",
+      ["named_capturing_group", "named_backreference", "conditional_group"],
+    ],
+    [
+      "(?=a)(?!b)(?<=c)(?<!d)(?>e)(?:f)",
+      [
+        "positive_lookahead_assertion",
+        "negative_lookahead_assertion",
+        "positive_lookbehind_assertion",
+        "negative_lookbehind_assertion",
+        "atomic_group",
+        "non_capturing_group",
+      ],
+    ],
+    [
+      "(?#first)(?i)(?x) a(?-x: b)",
+      [
+        "comment_group",
+        "global_flags",
+        "verbose_whitespace",
+        "scoped_flags_group",
+      ],
+    ],
+    [
+      String.raw`\b(a)\1\A[\b]\d\123\x2e\u0041\N{FULL STOP}\Z`,
+      [
+        "word_boundary_escape",
+        "numeric_backreference",
+        "anchor_escape",
+        "backspace_escape",
+        "character_class_escape",
+        "octal_escape",
+        "hex_escape",
+        "unicode_escape",
+        "named_unicode_escape",
+      ],
+    ],
+    [
+      "[^]a-z-]|a{,2}?|b++",
+      ["character_class", "class_range", "repetition", "quantifier"],
+    ],
+    [
+      String.raw`(?x)\d +&&(?#c)`,
+      ["repetition", "verbose_whitespace", "comment_group"],
+    ],
+    [
+      "a(?#)(((a(?#)a(?#)a(?#))(?#))(?#)a(?#))(?#)a(?#)++",
+      ["repetition", "comment_group"],
+    ],
+  ];
+  const sources = cases.map(
+    ([pattern]) => `{'sources/': [['exclude', r'${pattern}']]}`,
+  );
+  for (const [i, tree] of parseMany(sources).entries()) {
+    assert.deepEqual(issues(tree), [], sources[i]);
+    const names = [...walk(tree)].map((node) => node.type);
+    assert.ok(
+      names.includes("pattern") && !names.includes("ERROR"),
+      sources[i],
+    );
+    for (const kind of cases[i][1])
+      assert.ok(names.includes(kind), `${sources[i]}: ${kind}`);
+  }
+});
+
+test("leading comments, global flags and verbose layout belong to the pattern with or without a body", () => {
+  const prefix = "(?#first)(?i)(?x) #note\\n";
+  const children = [
+    [null, "comment_group"],
+    [null, "global_flags"],
+    [null, "global_flags"],
+    [null, "verbose_whitespace"],
+    [null, "verbose_comment"],
+    [null, "verbose_whitespace"],
+  ];
+  for (const [suffix, expected] of [
+    ["", children],
+    ["a(?#last)", [...children, ["body", "alternation"]]],
+  ]) {
+    const source = `{'sources/': [['include', '${prefix}${suffix}']]}`;
+    const tree = parse(source);
+    assert.deepEqual(issues(tree), [], source);
+    const pattern = [...walk(tree)].find((node) => node.type === "pattern");
+    assert.ok(pattern, source);
+    assert.deepEqual(
+      pattern.children.map((node) => [node.field, node.type]),
+      expected,
+      source,
+    );
+  }
+});
+
+test("regex faults have local reasons and preserve the following include pair", () => {
+  const cases = [
+    ["[ab", "missing_regex_class_close"],
+    ["a(b", "missing_regex_group_close"],
+    ["a)", "unexpected_regex_close"],
+    ["a**", "invalid_regex_quantifier"],
+    ["a{4,2}", "invalid_regex_quantifier"],
+    ["[z-a]", "invalid_regex_range"],
+    [String.raw`[a-\d]`, "invalid_regex_range"],
+    [String.raw`[z-\q]`, "invalid_regex_escape"],
+    [String.raw`\q`, "invalid_regex_escape"],
+    [String.raw`\400`, "invalid_regex_escape"],
+    [String.raw`\x2`, "invalid_regex_escape"],
+    [String.raw`\q*`, "invalid_regex_escape"],
+    ["a)(?#c)+?b", "unexpected_regex_close"],
+    ["(?(1)a|b|c)", "extra_regex_branch"],
+    ["a(?i)", "invalid_regex_group"],
+    ["(?q:a)", "invalid_regex_group"],
+    ["(?P<name)", "invalid_regex_group"],
+    ["(?()a|b)", "invalid_regex_group"],
+    [String.raw`(?\)a)`, "invalid_regex_group"],
+    [String.raw`(?i\\)`, "invalid_regex_group"],
+  ];
+  const sources = cases.map(
+    ([pattern]) =>
+      `{'sources/': [['exclude', r'${pattern}'], ['include', '.']]}`,
+  );
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const nodes = [...walk(tree)];
+    assert.equal(
+      nodes.filter((node) => node.type === "pattern").length,
+      2,
+      sources[i],
+    );
+    assert.ok(
+      nodes.every((node) => node.type !== "ERROR"),
+      sources[i],
+    );
+    assert.deepEqual(
+      issues(tree).map(({ outcome, reason }) => [outcome, reason]),
+      [["invalid_syntax", cases[i][1]]],
+      sources[i],
+    );
+  }
+});
+
+test("regex counts and explicit bounds accept 4294967294 and reject larger values", () => {
+  const maxCount = 4_294_967_294;
+  const prefix = "{'sources/': [['exclude', r'a";
+  const cases = [
+    [maxCount - 1, true],
+    [maxCount, true],
+    [maxCount + 1, false],
+    [maxCount + 2, false],
+  ].flatMap(([count, valid]) =>
+    [`{${count}}`, `{${count},}`, `{,${count}}`, `{1,${count}}?`].map(
+      (quantifier) => ({ quantifier, valid }),
+    ),
+  );
+  const sources = cases.map(({ quantifier }) => `${prefix}${quantifier}']]}`);
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const { quantifier, valid } = cases[i];
+    const start = [0, prefix.length];
+    const end = [0, prefix.length + quantifier.length];
+    assert.equal(tree.hasError, false, sources[i]);
+    assert.deepEqual(
+      [...walk(tree)]
+        .filter((node) => node.type === "quantifier")
+        .map((node) => [node.start, node.end]),
+      valid ? [[start, end]] : [],
+      sources[i],
+    );
+    const overflow = {
+      outcome: "invalid_syntax",
+      reason: "invalid_regex_quantifier",
+      start,
+      end,
+    };
+    assert.deepEqual(issues(tree), valid ? [] : [overflow], sources[i]);
+  }
+});
+
+test("only the regex operator decoded from an extendable octal escape can change at EOF", () => {
+  const invalid = "invalid_syntax";
+  const incomplete = "incomplete_syntax";
+  const quantifier = "invalid_regex_quantifier";
+  const close = "unexpected_regex_close";
+  const cases = [
+    [
+      "'a**\\52",
+      [
+        ["*", invalid, quantifier],
+        ["\\52", incomplete, quantifier],
+      ],
+    ],
+    ["'a**\\520", [["*", invalid, quantifier]]],
+    ["'a*\\52", [["\\52", incomplete, quantifier]]],
+    ["'a*\\520", []],
+    ["'\\53", [["\\53", incomplete, quantifier]]],
+    ["'a*+\\77", [["\\77", incomplete, quantifier]]],
+    ["'a\\51", [["\\51", incomplete, close]]],
+    ["'a\\510", []],
+    ["'a*\\052", [["\\052", invalid, quantifier]]],
+    ["'a*\\52'", [["\\52", invalid, quantifier]]],
+    ["'a\\51b", [["\\51", invalid, close]]],
+    ["'a**\\53", [["*\\53", invalid, quantifier]]],
+    ["'a*\\77", []],
+    ["'(a\\51", []],
+    ["r'a*\\52", []],
+  ];
+  const sources = cases.map(
+    ([literal]) => `{'sources/': [['include', ${literal}`,
+  );
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const source = sources[i];
+    assert.equal(tree.hasError, false, source);
+    const pattern = [...walk(tree)].find((node) => node.type === "pattern");
+    assert.ok(pattern, source);
+    assert.deepEqual(
+      issues(pattern).map(({ start, end, outcome, reason }) => [
+        source.slice(start[1], end[1]),
+        outcome,
+        reason,
+      ]),
+      cases[i][1],
+      source,
+    );
+  }
+});
+
+test("only repairable regex headers, escapes and ranges are incomplete at EOF", () => {
+  const group = "invalid_regex_group";
+  const regexEscape = "invalid_regex_escape";
+  const range = "invalid_regex_range";
+  const cases = [
+    [String.raw`(?\4`, group, "1a)"],
+    [String.raw`(?\6`, group, null],
+    [String.raw`(?<\4`, group, "1a)"],
+    [String.raw`(?P\7`, group, "4name>.)"],
+    [String.raw`(?P<\51`, group, "0>.)"],
+    [String.raw`(?i\5`, group, "1"],
+    [String.raw`(?-\15`, group, "1:a)"],
+    [String.raw`(?u\14`, group, null],
+    ["(?ims-", group, "x:a)"],
+    ["(?imsx-", group, null],
+    [String.raw`(?imsx-\1`, group, null],
+    [String.raw`\\x\6`, regexEscape, "0a"],
+    [String.raw`\\x\01`, regexEscape, null],
+    [String.raw`\\U\7`, regexEscape, null],
+    [String.raw`\\N\17`, regexEscape, "3SPACE}"],
+    [String.raw`[\\\70`, regexEscape, "0]"],
+    [String.raw`[\\40\60`, regexEscape, "0]"],
+    [String.raw`\\40\60`, regexEscape, "0"],
+    [String.raw`[\d-\13`, range, "5"],
+    [String.raw`[a-\\\60`, range, "0]"],
+    [String.raw`[a-\\\06`, range, String.raw`3\67\67]`],
+    [String.raw`[a-\\\17`, range, "0ff]"],
+    [String.raw`[a-\\\14`, range, null],
+    [String.raw`[a-\\1\6`, range, String.raw`7\67]`],
+    [String.raw`[a-\\0\6`, range, null],
+  ];
+  const prefix = "{'sources/': [['include', '";
+  const sources = cases.map(([body]) => prefix + body);
+  const repairs = [];
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const [, reason, suffix] = cases[i];
+    assert.equal(tree.hasError, false, sources[i]);
+    assert.deepEqual(
+      issues(tree)
+        .filter((issue) => issue.reason === reason)
+        .map((issue) => issue.outcome),
+      [suffix === null ? "invalid_syntax" : "incomplete_syntax"],
+      sources[i],
+    );
+    if (suffix !== null) repairs.push(`${sources[i]}${suffix}']]}`);
+  }
+  for (const [i, tree] of parseMany(repairs).entries()) {
+    assert.equal(tree.hasError, false, repairs[i]);
+    assert.deepEqual(issues(tree), [], repairs[i]);
+    assert.ok(
+      [...walk(tree)].some((node) => node.type === "pattern"),
+      repairs[i],
+    );
+  }
+});
+
+test("a reversed regex range at EOF respects the remaining octal digits and their upper bound", () => {
+  const cases = [
+    [String.raw`r'[0-\1`, "incomplete_syntax"],
+    [String.raw`r'[a-\17`, "incomplete_syntax"],
+    [String.raw`'[0-\1`, "incomplete_syntax"],
+    [String.raw`'[0-\\7`, "incomplete_syntax"],
+    [String.raw`r'[0-\4`, "invalid_syntax"],
+    [String.raw`r'[0-\1a`, "invalid_syntax"],
+    [String.raw`r'[0-\x01`, "invalid_syntax"],
+    [String.raw`'[a-\\0\1`, "invalid_syntax"],
+    [String.raw`'[\\xff-\\17\67`, "invalid_syntax"],
+    ["r'[b-a", "invalid_syntax"],
+    [String.raw`r'[0-\1'`, "invalid_syntax"],
+  ];
+  const sources = cases.map(
+    ([literal]) => `{'sources/': [['include', ${literal}`,
+  );
+  for (const [i, tree] of parseMany(sources).entries()) {
+    assert.deepEqual(
+      issues(tree)
+        .filter(({ reason }) => reason === "invalid_regex_range")
+        .map(({ outcome }) => outcome),
+      [cases[i][1]],
+      sources[i],
+    );
+  }
+});
+
+test("long alternatives, nested groups and an unfinished class retain their structure after an edit", () => {
+  const cases = [
+    [Array(512).fill("a").join("|"), "concatenation", 512, []],
+    [`${"(".repeat(120)}a${")".repeat(120)}`, "capturing_group", 120, []],
+    [
+      `[${"a".repeat(768)}`,
+      "class_character",
+      768,
+      ["missing_regex_class_close"],
+    ],
+  ];
+  for (const [body, kind, count, reasons] of cases) {
+    const source = `{'sources/': [['include', r'${body}']]}`;
+    const i = source.indexOf("a", source.indexOf("r'"));
+    const tree = parse(source, [`${i} 1 b`]);
+    assert.deepEqual(
+      tree,
+      parse(`${source.slice(0, i)}b${source.slice(i + 1)}`),
+    );
+    assert.equal(tree.hasError, false);
+    assert.equal(
+      [...walk(tree)].filter((node) => node.type === kind).length,
+      count,
+    );
+    assert.deepEqual(
+      issues(tree).map((item) => item.reason),
+      reasons,
+    );
+  }
+});
+
+test("a host line continuation between decoded units preserves the regex hierarchy", () => {
+  const shape = (node) => [
+    node.type,
+    node.field,
+    ...node.children
+      .filter((child) => child.type !== "escape_sequence")
+      .map(shape),
+  ];
+  for (const body of [
+    "[a-z]{2,3}?",
+    "(?x:(a) b)|(?P<n>c)(?P=n)",
+    String.raw`(?#c)a\x2e`,
+    "(?#",
+  ]) {
+    const units = Array.from(body, (c) => `\\x${c.charCodeAt(0).toString(16)}`);
+    const sources = [`{'sources/': [['include', r'${body}']]}`];
+    for (let i = 0; i <= units.length; i++) {
+      const literal = `${units.slice(0, i).join("")}\\\n${units.slice(i).join("")}`;
+      sources.push(`{'sources/': [['include', '${literal}']]}`);
+    }
+    const trees = parseMany(sources);
+    const expected = shape(
+      [...walk(trees[0])].find((n) => n.type === "pattern"),
+    );
+    for (const [i, tree] of trees.entries()) {
+      assert.equal(tree.hasError, false, sources[i]);
+      const pattern = [...walk(tree)].find((n) => n.type === "pattern");
+      assert.ok(pattern, sources[i]);
+      assert.deepEqual(shape(pattern), expected, sources[i]);
+    }
+  }
+});
+
+test("a line continuation that ends an unfinished regex construct stays outside its issue", () => {
+  const cases = [
+    [String.raw`(?\\`, "invalid_regex_group", 28, 31],
+    [String.raw`(?i\\`, "invalid_regex_group", 28, 32],
+    [String.raw`(?P<a\\`, "invalid_regex_group", 28, 34],
+    [String.raw`[\\`, "invalid_regex_escape", 28, 30],
+    [String.raw`\\N{\\`, "invalid_regex_escape", 27, 33],
+  ];
+  const sources = cases.map(
+    ([pattern]) => `{'sources/': [['include', '${pattern}\\\n']]}`,
+  );
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const [, reason, start, end] = cases[i];
+    assert.deepEqual(
+      issues(tree)
+        .filter((item) => item.reason === reason)
+        .map((item) => [item.start, item.end]),
+      [
+        [
+          [0, start],
+          [0, end],
+        ],
+      ],
+      sources[i],
+    );
+    assert.deepEqual(
+      [...walk(tree)]
+        .filter((node) => node.type === "escape_sequence")
+        .map((node) => [node.start, node.end]),
+      [
+        [
+          [0, end],
+          [1, 0],
+        ],
+      ],
+      sources[i],
+    );
+  }
+});
 
 test("top-level layout follows physical and logical line boundaries for every newline form", () => {
   const cases = [
@@ -79,7 +494,7 @@ test("root scalars join only within a logical line while container elements allo
         );
         return [
           { source: expression, joined, indented },
-          { source: `{} ${expression}`, joined, indented },
+          { source: `{}\n${expression}`, joined, indented },
           { source: `{'x':${expression}}`, joined: true, indented: false },
           { source: `[${expression}]`, joined: true, indented: false },
         ];
@@ -122,6 +537,36 @@ test("root scalars join only within a logical line while container elements allo
         }
       }
     }
+  }
+});
+
+test("separators between root parentheses are unexpected tokens that keep the parentheses open", () => {
+  const cases = [
+    { source: "(,{})", separators: [1], body: [2, 4] },
+    { source: "({}:)", separators: [3], body: [1, 3] },
+    { source: "((:,{}),)", separators: [2, 3, 7], body: [4, 6] },
+  ];
+  const sources = cases.map(({ source }) => source);
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const { source, separators, body } = cases[i];
+    assert.equal(tree.hasError, false, source);
+    assert.deepEqual(
+      issues(tree),
+      separators.map((column) => ({
+        outcome: "invalid_syntax",
+        reason: "unexpected_token",
+        start: [0, column],
+        end: [0, column + 1],
+      })),
+      source,
+    );
+    assert.deepEqual(
+      tree.children
+        .filter(({ field }) => field === "body")
+        .map(({ type, start, end }) => [type, start[1], end[1]]),
+      [["dictionary", ...body]],
+      source,
+    );
   }
 });
 
@@ -363,7 +808,7 @@ test("invalid bytes after an integer sign preserve digits of the same logical li
     );
     assert.deepEqual(
       integer.children
-        .filter((node) => node.type === "integer_digits")
+        .filter((node) => node.field === "digits")
         .map((node) => [node.start, node.end]),
       digits,
       message,
@@ -372,6 +817,101 @@ test("invalid bytes after an integer sign preserve digits of the same logical li
       [...walk(tree)].every((node) => node.type !== "ERROR"),
       message,
     );
+  }
+});
+
+test("invalid bytes between a sign and its operand stay in the unary expression", () => {
+  const cases = [];
+  for (const { byte, reason } of [
+    { byte: 0, reason: "invalid_character" },
+    { byte: 0xff, reason: "invalid_encoding" },
+  ]) {
+    for (const [value, field, type] of [
+      ["True", "operand", "boolean"],
+      ["(1)", "operand", "parenthesized_expression"],
+      ["foo", "issue", "syntax_issue"],
+    ]) {
+      const source = Buffer.concat([
+        Buffer.from("{'k':[-"),
+        Buffer.from([byte]),
+        Buffer.from(`${value}]}`),
+      ]);
+      const expected = [
+        { outcome: "invalid_syntax", reason, start: [0, 7], end: [0, 8] },
+      ];
+      if (field === "issue") {
+        expected.push({
+          outcome: "invalid_syntax",
+          reason: "invalid_value",
+          start: [0, 8],
+          end: [0, 11],
+        });
+      }
+      cases.push({ source, field, type, expected });
+    }
+  }
+  for (const [index, tree] of parseMany(
+    cases.map(({ source }) => source),
+  ).entries()) {
+    const { source, field, type, expected } = cases[index];
+    const message = JSON.stringify(source.toString("latin1"));
+    assert.deepEqual(issues(tree), expected, message);
+    const unary = [...walk(tree)].find(
+      (node) => node.type === "unary_expression",
+    );
+    assert.ok(unary, message);
+    assert.equal(unary.children[0].type, "-", message);
+    assert.deepEqual(
+      unary.children
+        .filter((node) => node.named)
+        .map((node) => [node.field, node.type]),
+      [
+        ["issue", "syntax_issue"],
+        [field, type],
+      ],
+      message,
+    );
+    assert.equal(tree.hasError, false, message);
+  }
+});
+
+test("a sign followed by NUL respects logical lines and separate list elements", () => {
+  const root = ["non_dictionary_root", "invalid_character"];
+  const missingComma = ["invalid_character", "missing_comma"];
+  const cases = [
+    { source: "-\0True", owner: "unary_expression", reasons: root },
+    { source: "+\0\\\n(1)", owner: "unary_expression", reasons: root },
+    {
+      source: "-\0\nTrue",
+      owner: "integer",
+      reasons: [...root, "extra_root_value"],
+    },
+    {
+      source: "{'k':[-\0#c\nFalse]}",
+      owner: "unary_expression",
+      reasons: ["invalid_character"],
+    },
+    {
+      source: "{'k':[-\0True False]}",
+      owner: "unary_expression",
+      reasons: missingComma,
+    },
+    { source: "{'k':[-\0r'x']}", owner: "integer", reasons: missingComma },
+  ];
+  for (const [index, tree] of parseMany(
+    cases.map(({ source }) => source),
+  ).entries()) {
+    const { source, owner, reasons } = cases[index];
+    assert.deepEqual(
+      issues(tree).map(({ reason }) => reason),
+      reasons,
+      source,
+    );
+    const signed = [...walk(tree)].find((node) =>
+      node.children.some(({ type }) => type === "-" || type === "+"),
+    );
+    assert.equal(signed?.type, owner, source);
+    assert.equal(tree.hasError, false, source);
   }
 });
 
@@ -520,10 +1060,10 @@ test("root sign ends before an ordinary newline or comment and leaves following 
     assert.deepEqual(integers[0].end, boundary);
     assert.deepEqual(integers[1].start, [1, 1]);
     assert.equal(
-      integers[0].children.some((node) => node.type === "integer_digits"),
+      integers[0].children.some((node) => node.field === "digits"),
       false,
     );
-    assert.equal(integers[1].children[0].type, "integer_digits");
+    assert.equal(integers[1].children[0].type, "decimal_digits");
     if (source.includes("#"))
       assert.ok(tree.children.some((node) => node.type === "comment"));
   }
@@ -1093,7 +1633,7 @@ test("a missing colon before bad source is incomplete only while the run can gai
   }
 });
 
-test("a missing separator before a bare word is incomplete only while an appended quote can join the word to its string", () => {
+test("a missing separator or parenthesis before a bare word is incomplete only while an appended quote can join the word to its string", () => {
   const cases = [
     {
       source: "['a' abc",
@@ -1120,6 +1660,12 @@ test("a missing separator before a bare word is incomplete only while an appende
       word: [7, 8],
     },
     {
+      source: "('a' abc",
+      reason: "missing_parenthesis_close",
+      outcome: "incomplete_syntax",
+      word: [5, 8],
+    },
+    {
       source: "[1 abc",
       reason: "missing_comma",
       outcome: "invalid_syntax",
@@ -1128,6 +1674,12 @@ test("a missing separator before a bare word is incomplete only while an appende
     {
       source: "{1 abc",
       reason: "missing_colon",
+      outcome: "invalid_syntax",
+      word: [3, 6],
+    },
+    {
+      source: "(1 abc",
+      reason: "missing_parenthesis_close",
       outcome: "invalid_syntax",
       word: [3, 6],
     },
@@ -1278,4 +1830,673 @@ test("bad source and colon issues occupy separate exact ranges in the same entry
     entry.children.find((node) => node.field === "value").start,
     [0, 10],
   );
+});
+
+test("expansion openers, trimmed names and bodies retain their source ranges", () => {
+  const cases = [
+    ["'<( a-b.c )'", "<( a-b.c )", "a-b.c"],
+    ["r'>(名)'", ">(名)", "名"],
+    ["'^( name )/src'", "^( name )", "name"],
+    ["'''<@(root)'''", "<@(root)", "root"],
+    [String.raw`u'>@(a\x62)'`, String.raw`>@(a\x62)`, String.raw`a\x62`],
+    ["r'^@(names)'", "^@(names)", "names"],
+    ["'<()'", "<()", ""],
+    ["'<(  )'", "<(  )", ""],
+    ["'<!(printf ok)'", "<!(printf ok)", ""],
+    ['\'<!@(["echo","(x)"])\'', '<!@(["echo","(x)"])', ""],
+    ["'>!(printf ok)'", ">!(printf ok)", ""],
+    ["'>!@(printf ok)'", ">!@(printf ok)", ""],
+    ["'^!(printf ok)'", "^!(printf ok)", ""],
+    ["'^!@(printf ok)'", "^!@(printf ok)", ""],
+    ["'!(echo ok)'", "", ""],
+    ["'!@(echo ok)'", "", ""],
+    ["'< !@(x) <! @(x) <!@ (x)'", "", ""],
+    ["'<(unclosed <(x)'", "<(x)", "x"],
+    [String.raw`'<(a\nb) <(x)'`, "<(x)", "x"],
+    [String.raw`r'<(a\nb)'`, String.raw`<(a\nb)`, String.raw`a\nb`],
+    [String.raw`'<(a\rb)'`, String.raw`<(a\rb)`, String.raw`a\rb`],
+    [String.raw`'<(a\012b)'`, "", ""],
+    [String.raw`'<(a\x0ab)'`, "", ""],
+    [String.raw`'<(a\u000ab)'`, "", ""],
+    [String.raw`'<(a\U0000000Ab)'`, "", ""],
+    [String.raw`'<(a\N{line feed}b)'`, "", ""],
+    [
+      String.raw`'<(\N{SP}\na)'`,
+      String.raw`<(\N{SP}\na)`,
+      String.raw`\N{SP}\na`,
+    ],
+    [String.raw`'<(a\x29\nb)'`, String.raw`<(a\x29\nb)`, String.raw`a\x29\nb`],
+    [String.raw`'\x3c(x)<(v\x29'`, "", ""],
+    ["'<(' 'x)'", "", ""],
+  ];
+  const sources = cases.map(([literal]) => `{'k':${literal}}`);
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const [literal, range, name] = cases[i];
+    const bytes = Buffer.from(sources[i]);
+    const nodes = [...walk(tree)];
+    const spans = (type) =>
+      nodes
+        .filter((node) => node.type === type)
+        .map((node) => bytes.subarray(node.start[1], node.end[1]).toString());
+    assert.deepEqual(
+      [...spans("variable_expansion"), ...spans("command_expansion")],
+      range ? [range] : [],
+      literal,
+    );
+    assert.deepEqual(spans("variable_name"), name ? [name] : [], literal);
+    if (range) {
+      const expansion = nodes.find((node) =>
+        ["variable_expansion", "command_expansion"].includes(node.type),
+      );
+      const start = expansion.start[1];
+      const opening = range.slice(0, range.indexOf("(") + 1);
+      assert.deepEqual(
+        expansion.children
+          .slice(0, opening.length)
+          .map((node) => [
+            node.type,
+            node.named,
+            node.start[1] - start,
+            node.end[1] - start,
+          ]),
+        [...opening].map((symbol, index) => [symbol, false, index, index + 1]),
+        literal,
+      );
+    }
+    assert.deepEqual(issues(tree), [], literal);
+    assert.equal(tree.hasError, false, literal);
+  }
+});
+
+test("only a nonleading LF before the first closing parenthesis blocks each expansion", () => {
+  const variable = "variable_expansion";
+  const command = "command_expansion";
+  const cases = [
+    ["'''<(a\nb)'''", []],
+    ["'''<@(a\r)'''", []],
+    ["'''>@(a(b\r\nc))'''", []],
+    ["'''>(a(b)\nc)'''", [variable]],
+    ["'''^(a\nb)'''", []],
+    ["'''^!(x() ^@(\nnames))'''", [command, variable]],
+    ["'''<(\t\n\u00a0\u3000\na)'''", [variable]],
+    [String.raw`'<(\N{INFORMATION SEPARATOR THREE}\na)'`, [variable]],
+    [String.raw`'<(\N{INFORMATION SEPARATOR THREEX}\na)'`, []],
+    [String.raw`'<!(a\N{RIGHT PARENTHESIS}\nb)'`, [command]],
+    ["'''<(\u200b\na)'''", []],
+    ["'''<(a\u2028b)'''", [variable]],
+    ["'<(a\\\nb)'", [variable]],
+    ["r'<(\\\na)'", []],
+    ["'''<!(a\n<(b))'''", [variable]],
+    ["'''<!(<(\nx))'''", [variable]],
+    ["'''<!(<(x)\ny)'''", [command, variable]],
+    ["'''^!@(x() >!(a\nb) <(b))'''", [command, variable]],
+    ["'''<!@(x() >!(\na))'''", [command, command]],
+    ["f'''<({{x}}\na)'''", []],
+  ];
+  const sources = cases.map(([literal]) => `{'k':${literal}}`);
+  for (const [i, tree] of parseMany(sources).entries()) {
+    assert.equal(tree.hasError, false, sources[i]);
+    assert.deepEqual(issues(tree), [], sources[i]);
+    assert.deepEqual(
+      [...walk(tree)]
+        .map((node) => node.type)
+        .filter((type) => type === variable || type === command),
+      cases[i][1],
+      sources[i],
+    );
+  }
+});
+
+test("literal recovery retains its own issues and independently complete expansions", () => {
+  const cases = [
+    { literal: "br'<(x)'", names: [], reasons: ["invalid_string_prefix"] },
+    { literal: "fr'<(x)'", names: ["x"], reasons: [] },
+    {
+      literal: String.raw`'<!(echo \xG <(x))'`,
+      names: ["x"],
+      reasons: ["invalid_escape"],
+    },
+    { literal: "'<(a\0) <(x)'", names: ["x"], reasons: ["invalid_character"] },
+  ];
+  const sources = cases.map(({ literal }) => `{'k':${literal}}`);
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const { literal, names, reasons } = cases[i];
+    assert.equal(tree.hasError, false, literal);
+    const nodes = [...walk(tree)];
+    assert.deepEqual(
+      nodes
+        .filter((node) => node.type === "variable_name")
+        .map((node) => sources[i].slice(node.start[1], node.end[1])),
+      names,
+      literal,
+    );
+    assert.ok(
+      nodes.every((node) => node.type !== "command_expansion"),
+      literal,
+    );
+    assert.deepEqual(
+      issues(tree).map((issue) => issue.reason),
+      reasons,
+      literal,
+    );
+  }
+});
+
+test("binding.gyp's command expansion ends after its quoted JavaScript expression", () => {
+  const source = readFileSync(
+    new URL("../binding.gyp", import.meta.url),
+    "utf8",
+  );
+  const commands = [...walk(parse(source))].filter(
+    (node) => node.type === "command_expansion",
+  );
+  assert.deepEqual(
+    commands.map((node) =>
+      source.split("\n")[node.start[0]].slice(node.start[1], node.end[1]),
+    ),
+    [String.raw`<!(node -p \"require('node-addon-api').targets\")`],
+  );
+});
+
+test("integers split prefixes, digit runs and separators only for valid operands", () => {
+  const accepted = {
+    "0xFF_fA": ["0x", ["hex_digits", "FF"], "_", ["hex_digits", "fA"]],
+    "0X_E": ["0X", "_", ["hex_digits", "E"]],
+    "0b10": ["0b", ["binary_digits", "10"]],
+    "0B_1_0": ["0B", "_", ["binary_digits", "1"], "_", ["binary_digits", "0"]],
+    "0o10": ["0o", ["octal_digits", "10"]],
+    "0O_7": ["0O", "_", ["octal_digits", "7"]],
+    "1_000": [["decimal_digits", "1"], "_", ["decimal_digits", "000"]],
+    "00_0": [["decimal_digits", "00"], "_", ["decimal_digits", "0"]],
+  };
+  const rejected = [
+    "012",
+    "00_1",
+    "1__0",
+    "0b2",
+    "0o8",
+    "0xg",
+    "0x",
+    "0x_",
+    "0x__A",
+    "10_",
+  ];
+  const forms = [...Object.keys(accepted), ...rejected];
+  const sources = forms.map((text) => `{'k':${text}+2}`);
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const text = forms[i];
+    const nodes = [...walk(tree)];
+    const sourceText = (node) => sources[i].slice(node.start[1], node.end[1]);
+    const sum = nodes.find((node) => node.type === "binary_expression");
+    assert.ok(sum && !tree.hasError, text);
+    assert.equal(
+      sourceText(sum.children.find((node) => node.type === "+")),
+      "+",
+      text,
+    );
+    const [left, right] = sum.children.filter(
+      (node) => node.type === "integer",
+    );
+    assert.equal(sourceText(left), text);
+    assert.equal(sourceText(right.children[0]), "2");
+    if (text in accepted) {
+      assert.deepEqual(issues(tree), [], text);
+      assert.deepEqual(
+        left.children.map((node) => {
+          if (node.named) {
+            assert.equal(node.field, "digits", text);
+            return [node.type, sourceText(node)];
+          }
+          assert.equal(node.type, sourceText(node), text);
+          return node.type;
+        }),
+        accepted[text],
+        text,
+      );
+    } else {
+      assert.deepEqual(
+        left.children.map((node) => node.type),
+        ["syntax_issue"],
+        text,
+      );
+      assert.deepEqual(
+        issues(tree),
+        [
+          {
+            outcome: "invalid_syntax",
+            reason: "invalid_integer",
+            start: [0, 5],
+            end: [0, 5 + text.length],
+          },
+        ],
+        text,
+      );
+    }
+  }
+});
+
+test("format fields separate Python source from literal GYP expansions and escapes", () => {
+  const cases = [
+    {
+      literal: `f"{'>(inside)'}<(outside)"`,
+      fields: ["{'>(inside)'}"],
+      names: ["outside"],
+      reasons: [],
+    },
+    {
+      literal: "f'{x\0<(inside)}<(outside)'",
+      fields: ["{x\0<(inside)}"],
+      names: ["outside"],
+      reasons: ["invalid_character"],
+    },
+    {
+      literal: String.raw`Fr'{{literal}}\{1!s:>{2}}'`,
+      fields: ["{1!s:>{2}}"],
+      names: [],
+      reasons: [],
+    },
+    {
+      literal: `f"{f"{ "}" }"}"`,
+      fields: ['{f"{ "}" }"}'],
+      names: [],
+      reasons: [],
+    },
+    {
+      literal: `f'{(]}'`,
+      fields: [],
+      names: [],
+      reasons: ["invalid_format_field"],
+    },
+    { literal: `f"{1!=2!r}"`, fields: ["{1!=2!r}"], names: [], reasons: [] },
+    {
+      literal: `f'{==1}{!=1}{(=1)}'`,
+      fields: ["{==1}", "{!=1}", "{(=1)}"],
+      names: [],
+      reasons: [],
+    },
+    {
+      literal: `f'{t'{['x}'][0]}'}'`,
+      fields: ["{t'{['x}'][0]}'}"],
+      names: [],
+      reasons: [],
+    },
+    {
+      literal: `f'{2:{""}{{>5}'`,
+      fields: [`{2:{""}{{>5}`],
+      names: [],
+      reasons: [],
+    },
+    {
+      literal: `f'{2:{3:{1}}}'`,
+      fields: ["{2:{3:{1}}}"],
+      names: [],
+      reasons: [],
+    },
+    {
+      literal: "f'{2!s\\\n:>4}'",
+      fields: ["{2!s\\\n:>4}"],
+      names: [],
+      reasons: [],
+    },
+    {
+      literal: "f'{2!s\\\0\n:>4}'",
+      fields: ["{2!s\\\0\n:>4}"],
+      names: [],
+      reasons: ["invalid_character"],
+    },
+    {
+      literal: `f'{1}{}x}'`,
+      fields: ["{1}"],
+      names: [],
+      reasons: ["invalid_format_field", "invalid_format_field"],
+    },
+    {
+      literal: `f'{1!x}'`,
+      fields: [],
+      names: [],
+      reasons: ["invalid_format_field"],
+    },
+    {
+      literal: String.raw`f'\x1'`,
+      fields: [],
+      names: [],
+      reasons: ["invalid_escape"],
+    },
+    {
+      literal: String.raw`f'\N{DIGIT ONE}{1}'`,
+      fields: ["{1}"],
+      names: [],
+      reasons: [],
+    },
+    {
+      literal: String.raw`f'\N{A\{1}<(outside)'`,
+      fields: ["{1}"],
+      names: ["outside"],
+      reasons: ["invalid_escape"],
+    },
+  ];
+  const sources = cases.map(({ literal }) => `{'k':${literal}}`);
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const { literal, fields, names, reasons } = cases[i];
+    const lines = sources[i].split("\n");
+    const offset = ([row, column]) =>
+      lines
+        .slice(0, row)
+        .reduce((total, line) => total + line.length + 1, column);
+    const ranges = (type) =>
+      [...walk(tree)]
+        .filter((node) => node.type === type)
+        .map((node) => sources[i].slice(offset(node.start), offset(node.end)));
+    assert.equal(tree.hasError, false, literal);
+    assert.deepEqual(ranges("format_field"), fields, literal);
+    assert.deepEqual(ranges("variable_name"), names, literal);
+    assert.deepEqual(
+      issues(tree).map(({ reason }) => reason),
+      reasons,
+      literal,
+    );
+  }
+});
+
+test("a quote that can still open a string keeps the rest of the input in the unfinished field", () => {
+  const prefix = "{'k': f'";
+  for (const field of ["{'a", "{'}", "{', 1", "{'a\\'", "{'a' + 'b"]) {
+    const source = prefix + field;
+    const tree = parse(source);
+    assert.equal(tree.hasError, false, source);
+    assert.equal(
+      [...walk(tree)].filter((node) => node.type === "entry").length,
+      1,
+      source,
+    );
+    assert.deepEqual(
+      issues(tree).map(({ outcome, reason, start, end }) => [
+        outcome,
+        reason,
+        start[1],
+        end[1],
+      ]),
+      [
+        [
+          "incomplete_syntax",
+          "invalid_format_field",
+          prefix.length,
+          source.length,
+        ],
+        [
+          "incomplete_syntax",
+          "missing_string_close",
+          source.length,
+          source.length,
+        ],
+        [
+          "incomplete_syntax",
+          "missing_dictionary_close",
+          source.length,
+          source.length,
+        ],
+      ],
+      source,
+    );
+  }
+});
+
+test("a confirmed outer quote leaves the next entry and dictionary close outside the field", () => {
+  for (const [field, tail] of [
+    ["{", ', "next": 1}\n'],
+    ["{a!r", ", 'next': 1}"],
+    ["{a:", ", 'next': 1}"],
+    [String.raw`{f"""\N{a"""}`, ", 'next': 1}"],
+  ]) {
+    const prefix = "{'k': f'";
+    const source = `${prefix}${field}'${tail}`;
+    const tree = parse(source);
+    assert.equal(tree.hasError, false, source);
+    assert.deepEqual(
+      issues(tree),
+      [
+        {
+          outcome: "invalid_syntax",
+          reason: "invalid_format_field",
+          start: [0, prefix.length],
+          end: [0, prefix.length + field.length],
+        },
+      ],
+      source,
+    );
+    const entries = [...walk(tree)].filter((node) => node.type === "entry");
+    assert.deepEqual(
+      entries.map((node) => source.slice(node.start[1], node.end[1])),
+      [
+        source.slice(1, prefix.length + field.length + 1),
+        tail.slice(2, tail.indexOf("}")),
+      ],
+      source,
+    );
+  }
+});
+
+test("a fault inside a closed format field is one issue over the whole field", () => {
+  const cases = [
+    { field: `{f"}"}`, end: [0, 13] },
+    { field: String.raw`{f"\x4"}`, end: [0, 15] },
+    { field: String.raw`{2:\x3}`, end: [0, 14] },
+    { field: String.raw`{2:\N{A{1}}`, end: [0, 18] },
+    { field: "{2:{3:{1:{0}}}}", end: [0, 22] },
+    { field: "{\\\n}", end: [1, 1] },
+    { field: "{=1}", end: [0, 11] },
+    { field: "{!r}", end: [0, 11] },
+    { field: "{1!ra}", end: [0, 13] },
+    { field: "{1!r=}", end: [0, 13] },
+    { field: "{1!r!s}", end: [0, 14] },
+  ];
+  const sources = cases.map(({ field }) => `{'k':f'${field}'}`);
+  for (const [i, tree] of parseMany(sources).entries()) {
+    assert.deepEqual(
+      issues(tree),
+      [
+        {
+          outcome: "invalid_syntax",
+          reason: "invalid_format_field",
+          start: [0, 7],
+          end: cases[i].end,
+        },
+      ],
+      sources[i],
+    );
+  }
+});
+
+test("an unfinished format field is incomplete only while appended text can complete it", () => {
+  const cases = [
+    ["f'{1", "incomplete_syntax"],
+    ["f'{1'", "incomplete_syntax"],
+    ["f'}", "incomplete_syntax"],
+    [`f'{f"}`, "incomplete_syntax"],
+    ["f'''{'{}", "incomplete_syntax"],
+    ["f'{=", "incomplete_syntax"],
+    ["f'{!", "incomplete_syntax"],
+    ["f'{=1", "invalid_syntax"],
+    ["f'{1:'", "invalid_syntax"],
+    ["f'}1", "invalid_syntax"],
+    [`f'{f"}"`, "invalid_syntax"],
+    ["f'''{1)", "invalid_syntax"],
+  ];
+  const sources = cases.map(([literal]) => `{'k':${literal}`);
+  for (const [i, tree] of parseMany(sources).entries()) {
+    assert.deepEqual(
+      issues(tree)
+        .filter(({ reason }) => reason === "invalid_format_field")
+        .map(({ outcome }) => outcome),
+      [cases[i][1]],
+      sources[i],
+    );
+  }
+});
+
+test("root parentheses are an operand only when an operator follows on their logical line", () => {
+  const cases = [
+    { source: "({})+1", expected: [["non_dictionary_root", [0, 0], [0, 6]]] },
+    { source: "(({})+1)", expected: [["non_dictionary_root", [0, 1], [0, 7]]] },
+    {
+      source: "({}) \\\n+1",
+      expected: [["non_dictionary_root", [0, 0], [1, 2]]],
+    },
+    {
+      source: "()+1",
+      expected: [
+        ["non_dictionary_root", [0, 0], [0, 4]],
+        ["missing_value", [0, 1], [0, 1]],
+      ],
+    },
+    { source: "({})\n+1", expected: [["extra_root_value", [1, 0], [1, 2]]] },
+    { source: "({})#c\n+1", expected: [["extra_root_value", [1, 0], [1, 2]]] },
+  ];
+  const trees = parseMany(
+    cases.flatMap(({ source }) => [source, `${source}\n1`]),
+  );
+  for (const [i, { source, expected }] of cases.entries()) {
+    const row = source.split("\n").length;
+    const found = trees
+      .slice(2 * i, 2 * i + 2)
+      .map((tree) =>
+        issues(tree).map(({ reason, start, end }) => [reason, start, end]),
+      );
+    assert.deepEqual(
+      found,
+      [expected, [...expected, ["extra_root_value", [row, 0], [row, 1]]]],
+      source,
+    );
+  }
+});
+
+test("an expression owns an invalid bare operand as its only issue", () => {
+  const cases = [
+    { source: "{'a':x+1}", value: [5, 6], expression: [5, 8] },
+    { source: "{'a':1+x}", value: [7, 8], expression: [5, 8] },
+    { source: "{'a':[x+'b',2]}", value: [6, 7], expression: [6, 11] },
+    { source: "{'a':(x+1)}", value: [6, 7], expression: [6, 9] },
+    { source: "{x+'a':1}", value: [1, 2], expression: [1, 6] },
+    { source: "{'a':-x}", value: [6, 7], expression: [5, 7] },
+    { source: "{'a':[+ -x, 1]}", value: [9, 10], expression: [6, 10] },
+  ];
+  const sources = cases.map(({ source }) => source);
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const { source, value, expression } = cases[i];
+    assert.deepEqual(
+      issues(tree),
+      [
+        {
+          outcome: "invalid_syntax",
+          reason: "invalid_value",
+          start: [0, value[0]],
+          end: [0, value[1]],
+        },
+      ],
+      source,
+    );
+    assert.deepEqual(
+      [...walk(tree)]
+        .filter(({ type }) => /^(?:binary|unary)_expression$/.test(type))
+        .map(({ start, end }) => [start[1], end[1]]),
+      [expression],
+      source,
+    );
+  }
+});
+
+test("a sign before a word at EOF is complete only when no appended letter can make the word its operand", () => {
+  const cases = [
+    { source: "[-Tru", found: [["invalid_value", "incomplete_syntax"]] },
+    {
+      source: "[-r",
+      found: [
+        ["missing_digits", "incomplete_syntax"],
+        ["missing_comma", "incomplete_syntax"],
+        ["missing_string_open", "incomplete_syntax"],
+      ],
+    },
+    {
+      source: "[-r'",
+      found: [
+        ["missing_digits", "invalid_syntax"],
+        ["missing_comma", "invalid_syntax"],
+        ["missing_string_close", "incomplete_syntax"],
+      ],
+    },
+    { source: "[-r ", found: [["invalid_value", "invalid_syntax"]] },
+  ];
+  const sources = cases.map(({ source }) => source);
+  for (const [i, tree] of parseMany(sources).entries())
+    assert.deepEqual(
+      issues(tree)
+        .filter(
+          ({ reason }) =>
+            !["non_dictionary_root", "missing_list_close"].includes(reason),
+        )
+        .map(({ reason, outcome }) => [reason, outcome]),
+      cases[i].found,
+      sources[i],
+    );
+});
+
+test("a key expression is not a string only when the value deciding its type is known", () => {
+  const cases = [
+    { key: "()", reasons: ["missing_value"] },
+    { key: "(x)", reasons: ["invalid_value"] },
+    { key: "(x)+'a'", reasons: ["invalid_value"] },
+    { key: "(1)", reasons: ["non_string_key"] },
+    { key: "(1)+'a'", reasons: ["non_string_key"] },
+    { key: "-(x)", reasons: ["non_string_key", "invalid_value"] },
+  ];
+  const sources = cases.map(({ key }) => `{${key}:1}`);
+  for (const [i, tree] of parseMany(sources).entries())
+    assert.deepEqual(
+      issues(tree).map(({ outcome, reason }) => [outcome, reason]),
+      cases[i].reasons.map((reason) => ["invalid_syntax", reason]),
+      sources[i],
+    );
+  assert.deepEqual(
+    issues(parse("{(")).map(({ outcome, reason }) => [outcome, reason]),
+    [
+      "missing_value",
+      "missing_parenthesis_close",
+      "missing_colon",
+      "missing_value",
+      "missing_dictionary_close",
+    ].map((reason) => ["incomplete_syntax", reason]),
+  );
+});
+
+test("bad source after an operator leaves every kind of operand in the addition", () => {
+  const contexts = [
+    { open: "", close: "" },
+    { open: "(", close: ")" },
+    { open: "{'k':", close: "}" },
+    { open: "{'k':(", close: ")}" },
+    { open: "{", close: ":1}" },
+  ];
+  const operands = ["{}", "[2]", "(2)", "-2", "2", "'b'", "True", "x"];
+  const cases = contexts.flatMap(({ open, close }) =>
+    operands.map((operand) => ({
+      source: `${open}'a'+@ ${operand}${close}`,
+      addition: [open.length, open.length + 6 + operand.length],
+    })),
+  );
+  const sources = cases.map(({ source }) => source);
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const { source, addition } = cases[i];
+    assert.deepEqual(
+      [...walk(tree)]
+        .filter(({ type }) => type === "binary_expression")
+        .map(({ start, end }) => [start[1], end[1]]),
+      [addition],
+      source,
+    );
+    assert.deepEqual(
+      issues(tree).filter(({ reason }) => /^(?:missing|extra)_/.test(reason)),
+      [],
+      source,
+    );
+  }
 });

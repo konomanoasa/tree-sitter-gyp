@@ -182,7 +182,7 @@ Empty named escape is invalid without consuming the closing quote
           closing: (string_delimiter))))))
 
 ==================
-Unsupported raw prefix combinations retain raw escapes without nonraw escape issues
+Raw byte and format prefixes preserve raw escapes and distinguish valid formats
 ==================
 {'': br'\x1' rb'\x1' fr'\x1' rf'\x1'}
 ---
@@ -212,24 +212,20 @@ Unsupported raw prefix combinations retain raw escapes without nonraw escape iss
           content: (string_content)
           closing: (string_delimiter))
         literal: (string_literal
-          issue: (syntax_issue
-            (invalid_syntax
-              (invalid_string_prefix)))
+          prefix: (string_prefix)
           opening: (string_delimiter)
           content: (raw_escape)
           content: (string_content)
           closing: (string_delimiter))
         literal: (string_literal
-          issue: (syntax_issue
-            (invalid_syntax
-              (invalid_string_prefix)))
+          prefix: (string_prefix)
           opening: (string_delimiter)
           content: (raw_escape)
           content: (string_content)
           closing: (string_delimiter))))))
 
 ==================
-Other unsupported prefixes retain uninterpreted content instead of choosing an escape language
+Unsupported prefixes keep opaque content and format literals check escapes
 ==================
 {'': rr'\x1' brf'\U00110000' ur'\N{}' b'\x1' f'\x1'}
 ---
@@ -271,11 +267,11 @@ Other unsupported prefixes retain uninterpreted content instead of choosing an e
           content: (string_content)
           closing: (string_delimiter))
         literal: (string_literal
+          prefix: (string_prefix)
+          opening: (string_delimiter)
           issue: (syntax_issue
             (invalid_syntax
-              (invalid_string_prefix)))
-          opening: (string_delimiter)
-          content: (string_content)
+              (invalid_escape)))
           closing: (string_delimiter))))))
 
 ==================
@@ -566,3 +562,31 @@ r'b'
             opening: (string_delimiter)
             content: (string_content)
             closing: (string_delimiter)))))))
+
+==================
+Nested expansions in a value literal followed by a second literal
+==================
+{'<(key)': '<!(echo <(root))' '/src'}
+---
+
+(source_file
+  body: (dictionary
+    entry: (entry
+      key: (string
+        literal: (string_literal
+          opening: (string_delimiter)
+          content: (string_content)
+          closing: (string_delimiter)))
+      value: (string
+        literal: (string_literal
+          opening: (string_delimiter)
+          content: (command_expansion
+            content: (string_content)
+            content: (variable_expansion
+              name: (variable_name
+                (string_content))))
+          closing: (string_delimiter))
+        literal: (string_literal
+          opening: (string_delimiter)
+          content: (string_content)
+          closing: (string_delimiter))))))

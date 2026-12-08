@@ -9,14 +9,17 @@
       "file-types": ["gyp"],
       "highlights": "queries/highlights.scm",
       "external-files": [
-        "src/tokens.h"
+        "src/tokens.h",
+        "unicode/characters.js",
+        "unicode/properties.json",
+        "unicode/ranges.js"
       ]
     }
   ],
   "metadata": {
     "version": "0.3.0",
-    "license": "MIT",
     "description": "Tree-sitter grammar for GYP.",
+    "license": "MIT",
     "links": {
       "repository": "https://github.com/konomanoasa/tree-sitter-gyp"
     }

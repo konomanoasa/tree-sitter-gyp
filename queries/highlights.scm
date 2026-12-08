@@ -9,33 +9,149 @@
     literal: (string_literal
       content: (string_content) @property)))
 
-(escape_sequence) @string.escape
+(variable_name
+  (string_content) @variable)
 
-(raw_escape) @string.escape
+[
+  (literal_character)
+  (class_character)
+] @string.regexp
 
-(escape_fragment) @string.escape
+[
+  (wildcard)
+  (character_class_escape)
+] @character.special
 
-(integer_digits) @number
+[
+  (escape_sequence)
+  (raw_escape)
+  (escape_fragment)
+  (literal_escape)
+  (control_escape)
+  (backspace_escape)
+  (hexadecimal_digits)
+  (unicode_character_name)
+  "\\x"
+  "\\u"
+  "\\U"
+  "\\N"
+] @string.escape
 
-(comment_content) @comment
-
-(comment
-  "#" @comment)
-
-(dictionary
+(octal_escape
   [
+    "\\"
+    (octal_digits)
+  ] @string.escape)
+
+(group_name) @label
+
+(group_id) @string.special.symbol
+
+(numeric_backreference
+  "\\" @string.special.symbol)
+
+(flag_set) @keyword.modifier
+
+(boolean) @boolean
+
+(integer
+  prefix: _ @number)
+
+(integer
+  digits: _ @number)
+
+(integer
+  "_" @number)
+
+(quantifier
+  (decimal_digits) @number)
+
+[
+  "#"
+  (comment_content)
+  (verbose_comment)
+] @comment
+
+[
+  "?"
+  "?P"
+  "@"
+] @punctuation.special
+
+(line_continuation
+  "\\" @punctuation.special)
+
+[
+  (start_anchor)
+  (end_anchor)
+  (anchor_escape)
+  (word_boundary_escape)
+  "|"
+  "^"
+  "-"
+  "*"
+  "+"
+  "="
+  "!"
+  "<="
+  "<!"
+] @operator
+
+(quantifier
+  "?" @operator)
+
+(_
+  opening: [
+    "("
+    "["
     "{"
+  ] @punctuation.bracket)
+
+(_
+  closing: [
+    ")"
+    "]"
     "}"
   ] @punctuation.bracket)
 
-(list
+(conditional_group
   [
-    "["
-    "]"
+    "("
+    ")"
   ] @punctuation.bracket)
 
+[
+  "<"
+  ">"
+] @punctuation.bracket
+
+(atomic_group
+  ">" @operator)
+
+(_
+  phase: [
+    "<"
+    ">"
+    "^"
+  ] @punctuation.special)
+
+(_
+  command: "!" @punctuation.special)
+
+(variable_expansion
+  [
+    "("
+    ")"
+  ] @punctuation.special)
+
+(command_expansion
+  [
+    "("
+    ")"
+  ] @punctuation.special)
+
 (entry
-  ":" @punctuation.delimiter)
+  separator: ":" @punctuation.delimiter)
 
 (entry
   (syntax_issue
@@ -58,8 +174,11 @@
 (unexpected_comma
   "," @punctuation.delimiter)
 
-(integer
-  sign: _ @operator)
+(quantifier
+  "," @punctuation.delimiter)
 
-(line_continuation
-  "\\" @punctuation.special)
+(non_capturing_group
+  ":" @punctuation.delimiter)
+
+(scoped_flags_group
+  ":" @punctuation.delimiter)

@@ -13,6 +13,7 @@
   },
   "files": [
     "Cargo.toml",
+    "LICENSE-UNICODE",
     "binding.gyp",
     "bindings/node/*.cc",
     "bindings/node/*.js",
@@ -25,13 +26,16 @@
     "grammar.js",
     "pyproject.toml",
     "queries/*.scm",
+    "scripts/tree-sitter.js",
     "setup.py",
     "src/*.c",
     "src/*.h",
     "src/*.json",
     "src/tree_sitter/*.h",
     "test/bindings.test.rs",
-    "tree-sitter.json"
+    "tree-sitter.json",
+    "unicode/*.js",
+    "unicode/*.json"
   ],
   "publishConfig": {
     "access": "public"
