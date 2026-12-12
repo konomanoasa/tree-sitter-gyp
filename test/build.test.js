@@ -8,18 +8,20 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { root } from "../scripts/tree-sitter.js";
 import {
-  assertArchiveGrammars,
-  checkGenerated,
+  assertLicenses,
   configuration,
+  execute,
   referencePlatform,
+  run,
   unpackNpmArchive,
 } from "./support/build.js";
 
@@ -60,6 +62,15 @@ test("npm metadata matches the grammar and license", {
   );
 });
 
+function checkGenerated(directory, expectedStatus) {
+  return execute(
+    process.execPath,
+    ["scripts/check-generated.js"],
+    directory,
+    expectedStatus,
+  ).stderr;
+}
+
 test("generation reports stale and missing files without rewriting them", {
   skip: !referencePlatform,
 }, () => {
@@ -77,9 +88,10 @@ test("generation reports stale and missing files without rewriting them", {
       cpSync(join(root, path), join(directory, path), { recursive: true });
 
     checkGenerated(directory, 0);
-    const staleFiles = configuration.grammars.map(({ path }) =>
+    const staleFiles = configuration.grammars.flatMap(({ path }) => [
       join(path, "src", "node-types.json"),
-    );
+      join(path, "src", "tokens.h"),
+    ]);
     const missingFiles = configuration.grammars.map(({ path }) =>
       join(path, "src", "parser.c"),
     );
@@ -201,10 +213,47 @@ syncBuiltinESMExports();
   }
 });
 
+function assertArchiveGrammars(source, directory) {
+  const generated = join(directory, "generated");
+  const cliPackage = dirname(
+    fileURLToPath(import.meta.resolve("tree-sitter-cli/package.json")),
+  );
+  const modules = join(directory, "node_modules");
+  mkdirSync(modules);
+  symlinkSync(cliPackage, join(modules, "tree-sitter-cli"), "junction");
+  run(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      "import { generateParser } from './scripts/tree-sitter.js'; process.exitCode = generateParser(process.argv[1]);",
+      generated,
+    ],
+    source,
+  );
+  for (const { path } of configuration.grammars) {
+    for (const file of [
+      "grammar.json",
+      "node-types.json",
+      "parser.c",
+      "tokens.h",
+    ]) {
+      const relative = join(path, "src", file);
+      assert.ok(
+        readFileSync(join(generated, relative)).equals(
+          readFileSync(join(source, relative)),
+        ),
+        `npm archive differs after generation: ${relative}`,
+      );
+    }
+  }
+}
+
 test("npm archives contain reproducible grammars for every language", () => {
   const directory = mkdtempSync(join(tmpdir(), "grammar-dist-"));
   try {
     const source = unpackNpmArchive(directory);
+    assertLicenses(source);
     assertArchiveGrammars(source, directory);
   } finally {
     rmSync(directory, { recursive: true, force: true });

@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  assertLicenses,
   assertMetadata,
+  execute,
   packageName,
   referencePlatform,
   root,
@@ -102,16 +104,30 @@ test("sdist, wheel and npm archives install the public Python binding in isolate
         ["pip", "install", "--python", executable, archive, runtime],
         directory,
       );
-      run(executable, ["-I", join(root, "test/bindings.test.py")], directory);
-      run(
+      const result = execute(
+        executable,
+        ["-I", join(root, "test/bindings.test.py")],
+        directory,
+        0,
+      );
+      assert.match(result.stderr, /^Ran [1-9][0-9]* tests? in /m);
+      assert.match(result.stderr, /^OK$/m);
+      const licenses = run(
         executable,
         [
           "-I",
           "-c",
-          "from importlib.resources import files; assert not files('tree_sitter_gyp').joinpath('binding.c').is_file()",
+          [
+            "from importlib.metadata import distribution",
+            "from importlib.resources import files",
+            "assert not files('tree_sitter_gyp').joinpath('binding.c').is_file()",
+            "dist = distribution('konomanoasa-tree-sitter-gyp')",
+            "print(next(p.locate().parent for p in dist.files if p.name == 'LICENSE-UNICODE'))",
+          ].join("\n"),
         ],
         directory,
       );
+      assertLicenses(licenses.trim());
     }
   } finally {
     rmSync(directory, { recursive: true, force: true });

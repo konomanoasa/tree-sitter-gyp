@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  assertLicenses,
   assertMetadata,
   packageName,
   referencePlatform,
@@ -75,6 +76,7 @@ test("a Rust consumer builds and uses the bindings from npm and Cargo archives",
     mkdirSync(cargoRoot);
     run("tar", ["-xf", archives[0], "-C", "cargo"], packageDirectory);
     const cargoSource = join(cargoRoot, archives[0].slice(0, -".crate".length));
+    assertLicenses(cargoSource);
 
     copyFileSync(join(root, "Cargo.lock"), join(npmSource, "Cargo.lock"));
     const consumer = join(directory, "consumer");

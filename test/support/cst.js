@@ -8,7 +8,6 @@ export function readTrees(output) {
     if (!position) continue;
     const [location, startRow, startColumn, endRow, endColumn] = position;
     const body = line.slice(location.length);
-    // Multiline leaf text is displayed on extra lines without a node type.
     if (body.startsWith("`")) continue;
     const match =
       /^(•)?(([a-z_0-9]+): )?([a-z_A-Z0-9]+|"([^"\\]|\\.)*")( |$)/.exec(body);
