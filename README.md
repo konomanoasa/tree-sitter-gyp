@@ -25,7 +25,7 @@ npm test
 
 - [GYP Input Format Reference](https://chromium.googlesource.com/external/gyp/+/refs/heads/md-pages/docs/InputFormatReference.md)
 - [GYP Language Specification](https://chromium.googlesource.com/external/gyp/+/refs/heads/md-pages/docs/LanguageSpecification.md)
-- [Python 3.15 regular expression syntax for `sources/` patterns](https://docs.python.org/3.15/library/re.html#regular-expression-syntax)
+- [Python 3.15 regular expression syntax](https://docs.python.org/3.15/library/re.html#regular-expression-syntax) for `sources/` patterns (Python 3.15.3)
 
 ## Licenses
 

@@ -25,8 +25,6 @@ import {
   unpackNpmArchive,
 } from "./support/build.js";
 
-const grammars = configuration.grammars;
-
 test("npm metadata matches the grammar and license", {
   skip: !referencePlatform,
 }, () => {
@@ -52,13 +50,19 @@ test("npm metadata matches the grammar and license", {
       .sort(),
     ["node", "python", "rust"],
   );
+});
+
+test("Grammar names, scopes, paths and file types match the supported languages", () => {
   assert.deepEqual(
-    grammars.map(({ name, scope, "file-types": fileTypes }) => [
-      name,
-      scope,
-      fileTypes,
-    ]),
-    [["gyp", "source.gyp", ["gyp"]]],
+    configuration.grammars.map(
+      ({ name, scope, path, "file-types": fileTypes }) => [
+        name,
+        scope,
+        path,
+        fileTypes,
+      ],
+    ),
+    [["gyp", "source.gyp", ".", ["gyp"]]],
   );
 });
 
@@ -226,7 +230,7 @@ function assertArchiveGrammars(source, directory) {
     [
       "--input-type=module",
       "--eval",
-      "import { generateParser } from './scripts/tree-sitter.js'; process.exitCode = generateParser(process.argv[1]);",
+      "import { generateParser } from './scripts/tree-sitter.js'; generateParser(process.argv[1]);",
       generated,
     ],
     source,
