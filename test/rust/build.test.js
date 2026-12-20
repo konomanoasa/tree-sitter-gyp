@@ -78,10 +78,12 @@ test("a Rust consumer builds and uses the bindings from npm and Cargo archives",
     const cargoSource = join(cargoRoot, archives[0].slice(0, -".crate".length));
     assertLicenses(cargoSource);
 
-    copyFileSync(join(root, "Cargo.lock"), join(npmSource, "Cargo.lock"));
-    const consumer = join(directory, "consumer");
-    mkdirSync(join(consumer, "tests"), { recursive: true });
-    for (const source of [npmSource, cargoSource]) {
+    for (const [format, source] of [
+      ["npm", npmSource],
+      ["cargo", cargoSource],
+    ]) {
+      const consumer = join(directory, format);
+      mkdirSync(join(consumer, "tests"), { recursive: true });
       const crate = packageMetadata(source);
       const runtime = crate.dependencies.find(
         ({ name, kind }) => name === "tree-sitter" && kind === "dev",
@@ -98,7 +100,8 @@ test("a Rust consumer builds and uses the bindings from npm and Cargo archives",
         "Cargo.toml must declare the bindings integration test",
       );
       copyFileSync(bindings.src_path, join(consumer, "tests/bindings.rs"));
-      copyFileSync(join(source, "Cargo.lock"), join(consumer, "Cargo.lock"));
+      if (format === "cargo")
+        copyFileSync(join(source, "Cargo.lock"), join(consumer, "Cargo.lock"));
       writeFileSync(
         join(consumer, "Cargo.toml"),
         [

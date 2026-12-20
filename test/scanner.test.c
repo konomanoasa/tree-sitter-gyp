@@ -77,7 +77,7 @@ static void counted_free(void *pointer) {
 
 static void
 take(Scanner *scanner, Input *source, enum Token expected, size_t end) {
-  bool valid[ERROR_SENTINEL + 1] = {false};
+  bool valid[TOKEN_COUNT] = {false};
   valid[expected] = true;
   valid[LAYOUT] = true;
   do {
@@ -124,12 +124,15 @@ static void string_prefix_modes_survive_serialization_and_reset(void) {
     enum Token prefix_token;
     enum Token escape_token;
   } cases[] = {
-    {"br", INVALID_PREFIX, RAW_ESCAPE},
-    {"Rb", INVALID_PREFIX, RAW_ESCAPE},
+    {"br", BYTES_PREFIX, RAW_ESCAPE},
+    {"Rb", BYTES_PREFIX, RAW_ESCAPE},
     {"Fr", STRING_PREFIX, RAW_ESCAPE},
     {"rF", STRING_PREFIX, RAW_ESCAPE},
     {"f", STRING_PREFIX, INVALID_ESCAPE},
-    {"b", INVALID_PREFIX, STRING_CONTENT},
+    {"b", BYTES_PREFIX, INVALID_ESCAPE},
+    {"T", TEMPLATE_PREFIX, INVALID_ESCAPE},
+    {"rT", TEMPLATE_PREFIX, RAW_ESCAPE},
+    {"Tr", TEMPLATE_PREFIX, RAW_ESCAPE},
     {"rr", INVALID_PREFIX, STRING_CONTENT},
     {"ur", INVALID_PREFIX, STRING_CONTENT},
     {"brf", INVALID_PREFIX, STRING_CONTENT},
@@ -170,7 +173,17 @@ static void format_field_tracks_nested_strings_brackets_and_specs(void) {
   Scanner scanner = {0};
   take(&scanner, &source, STRING_PREFIX, 1);
   take(&scanner, &source, STRING_START, 2);
-  take(&scanner, &source, FORMAT_FIELD, sizeof(literal) - 2);
+  take(&scanner, &source, FIELD_OPEN, 3);
+  size_t conversion = (size_t)(strchr(literal, '!') - literal);
+  take(&scanner, &source, FORMAT_EXPRESSION, conversion);
+  take(&scanner, &source, FIELD_CONVERSION, conversion + 1);
+  take(&scanner, &source, CONVERSION_NAME, conversion + 2);
+  take(&scanner, &source, FIELD_COLON, conversion + 3);
+  take(&scanner, &source, FORMAT_TEXT, conversion + 4);
+  take(&scanner, &source, FIELD_OPEN, conversion + 5);
+  take(&scanner, &source, FORMAT_EXPRESSION, conversion + 6);
+  take(&scanner, &source, FIELD_CLOSE, conversion + 7);
+  take(&scanner, &source, FIELD_CLOSE, conversion + 8);
   take(&scanner, &source, STRING_END, sizeof(literal) - 1);
 }
 
@@ -187,7 +200,8 @@ static void split_field_resumes_without_serializing_its_nested_groups(void) {
   text[2 * DEPTH + 4] = '\'';
   Input source = input(text, sizeof(text) / sizeof(*text));
   Scanner scanner = {.literal = {.quote = '\'', .mode = STRING_FORMAT}};
-  take(&scanner, &source, SPLIT_FIELD, DEPTH + 1);
+  take(&scanner, &source, SPLIT_FIELD, 1);
+  take(&scanner, &source, FIELD_TEXT, DEPTH + 1);
   take(&scanner, &source, INVALID_ENCODING, DEPTH + 2);
   take(&scanner, &source, INVALID_CHARACTER, DEPTH + 3);
   take(&scanner, &source, FIELD_TEXT, 2 * DEPTH + 4);
@@ -271,7 +285,7 @@ static void nul_is_distinct_from_eof(void) {
 static void line_continuation_recovery_keeps_the_following_token(void) {
   const int32_t text[] = {'x'};
   Input source = input(text, sizeof(text) / sizeof(text[0]));
-  bool valid[ERROR_SENTINEL + 1] = {false};
+  bool valid[TOKEN_COUNT] = {false};
   valid[LINE_CONTINUATION_END] = true;
   valid[LINE_CONTINUATION_RECOVERY_END] = true;
   void *scanner = tree_sitter_gyp_external_scanner_create();
@@ -287,7 +301,7 @@ static void line_continuation_recovery_keeps_the_following_token(void) {
 static void error_recovery_and_absent_payload_do_not_read_input(void) {
   const int32_t text[] = {'\''};
   Input source = input(text, sizeof(text) / sizeof(text[0]));
-  bool valid[ERROR_SENTINEL + 1];
+  bool valid[TOKEN_COUNT];
   for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); i++) valid[i] = true;
   void *scanner = tree_sitter_gyp_external_scanner_create();
   assert(scanner);
@@ -315,7 +329,7 @@ static void failed_allocations_yield_no_token_and_leave_no_memory(void) {
     if (scanner)
       scanner->literal = (Literal){.quote = '\'', .mode = STRING_FORMAT};
     Input source = input(text, length);
-    const bool valid[ERROR_SENTINEL + 1] = {[FORMAT_FIELD] = true};
+    const bool valid[TOKEN_COUNT] = {[FIELD_OPEN] = true};
     assert(
       tree_sitter_gyp_external_scanner_scan(scanner, &source.lexer, valid) ==
       (available == ALLOCATIONS)
@@ -336,7 +350,7 @@ static void unmatched_expansions_bound_repeated_lookahead(void) {
     text[i] = fragment[i % (sizeof(fragment) - 1)];
   Input source = input(text, length);
   Scanner scanner = {.literal = {.quote = '\''}};
-  bool valid[ERROR_SENTINEL + 1] = {[EARLY] = true, [STRING_CONTENT] = true};
+  bool valid[TOKEN_COUNT] = {[EARLY] = true, [STRING_CONTENT] = true};
   size_t scanned = 0;
   while (source.end < length) {
     const size_t start = source.end;
@@ -403,7 +417,7 @@ static void adjacent_continuations_bound_repeated_lookahead(void) {
     const enum Token expected = i % 2 == 0 ? LINE_CONTINUATION_START
       : i + 1 < 2 * COUNT                  ? LINE_CONTINUATION_END
                                            : TERMINAL_CONTINUATION_NEWLINE;
-    bool valid[ERROR_SENTINEL + 1] = {[LINE_CONTINUATION_END] = i % 2 != 0};
+    bool valid[TOKEN_COUNT] = {[LINE_CONTINUATION_END] = i % 2 != 0};
     valid[expected] = true;
     assert(
       tree_sitter_gyp_external_scanner_scan(&scanner, &source.lexer, valid)
@@ -428,7 +442,7 @@ static void regex_range_order_and_host_extent_survive_serialization(void) {
   unsigned length = tree_sitter_gyp_external_scanner_serialize(&scanner, saved);
   Scanner restored = {0};
   tree_sitter_gyp_external_scanner_deserialize(&restored, saved, length);
-  bool valid[ERROR_SENTINEL + 1] = {false};
+  bool valid[TOKEN_COUNT] = {false};
   valid[CLASS_CHARACTER] = valid[RX_RANGE] = valid[INVALID_REGEX_RANGE] = true;
   assert(
     tree_sitter_gyp_external_scanner_scan(&restored, &source.lexer, valid)
@@ -437,7 +451,18 @@ static void regex_range_order_and_host_extent_survive_serialization(void) {
   assert(source.end == 1 && restored.pattern.remaining == 5);
 }
 
+static void string_hex_prefix_stops_before_the_argument(void) {
+  const int32_t text[] = {'\'', '\\', 'x', '4', '1', '\''};
+  Input source = input(text, sizeof(text) / sizeof(text[0]));
+  Scanner *scanner = tree_sitter_gyp_external_scanner_create();
+  take(scanner, &source, STRING_START, 1);
+  take(scanner, &source, STRING_X, 3);
+  assert(source.position == 5);
+  tree_sitter_gyp_external_scanner_destroy(scanner);
+}
+
 int main(void) {
+  string_hex_prefix_stops_before_the_argument();
   raw_quote_protection_survives_serialization();
   string_prefix_modes_survive_serialization_and_reset();
   format_field_tracks_nested_strings_brackets_and_specs();
@@ -455,6 +480,6 @@ int main(void) {
   nested_commands_share_lookahead_to_the_first_close_or_lf();
   adjacent_continuations_bound_repeated_lookahead();
   regex_range_order_and_host_extent_survive_serialization();
-  puts("17 scanner tests passed");
+  puts("18 scanner tests passed");
   return 0;
 }

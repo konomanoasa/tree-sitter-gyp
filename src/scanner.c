@@ -23,6 +23,12 @@ static bool digit(int32_t c) {
 static bool quote(int32_t c) {
   return c == '\'' || c == '"';
 }
+static bool high_surrogate(int32_t c) {
+  return c >= 0xd800 && c <= 0xdbff;
+}
+static bool low_surrogate(int32_t c) {
+  return c >= 0xdc00 && c <= 0xdfff;
+}
 static bool invalid_encoding(int32_t c) {
   return c < 0 || (c >= 0xd800 && c <= 0xdfff);
 }
@@ -58,6 +64,12 @@ consume_quotes(TSLexer *lexer, int32_t delimiter, unsigned limit) {
   for (; count < limit && lexer->lookahead == delimiter; count++)
     advance(lexer);
   return count;
+}
+
+static void mark_spaces(TSLexer *lexer) {
+  do advance(lexer);
+  while (space(lexer->lookahead));
+  lexer->mark_end(lexer);
 }
 
 static bool emit(TSLexer *lexer, const bool *valid, enum Token token) {
@@ -120,10 +132,28 @@ static int32_t source_peek(const PatternInput *input) {
     : input->lexer->lookahead;
 }
 
+static int32_t take_scalar(TSLexer *lexer) {
+  const int32_t first = lexer->lookahead;
+  advance(lexer);
+  if (first < 0xd800 || first > 0xdfff) return first;
+  const int32_t low = lexer->lookahead;
+  if (!high_surrogate(first) || !low_surrogate(low)) return -1;
+  advance(lexer);
+  return 0x10000 + ((first - 0xd800) << 10) + (low - 0xdc00);
+}
+
+// Emits a taken decode failure with the failures after it, stopping before a
+// surrogate pair that a UTF-16 buffer boundary splits.
+static bool emit_decode_failures(TSLexer *lexer, const bool *valid) {
+  do lexer->mark_end(lexer);
+  while (invalid_encoding(lexer->lookahead) && take_scalar(lexer) < 0);
+  return emit(lexer, valid, INVALID_ENCODING);
+}
+
 static int32_t source_take(PatternInput *input) {
-  const int32_t c = source_peek(input);
+  int32_t c = source_peek(input);
   if (c != PATTERN_END) {
-    advance(input->lexer);
+    c = take_scalar(input->lexer);
     input->offset++;
   }
   return c;
@@ -328,7 +358,7 @@ static bool pattern_extent(
   while (width != 2 && !lexer->eof(lexer)) {
     const int32_t c = lexer->lookahead;
     int32_t value = c;
-    if (bad_character(c)) return false;
+    if (bad_character(c) && !high_surrogate(c)) return false;
     if (width == 1 && newline(c)) break;
     if (c == delimiter) {
       const unsigned count = consume_quotes(lexer, delimiter, width);
@@ -339,15 +369,16 @@ static bool pattern_extent(
       value = pattern_character(&input);
       if (value == HOST_INVALID) return false;
       if (input.offset == start + 1) {
-        if (bad_character(lexer->lookahead)) return false;
         expansion_closes(&written, c, value);
         expansion_closes(&decoded, c, value);
         value = source_character(&input);
+        if (bad_character(value)) return false;
       }
     } else {
       value = source_character(&input);
     }
     if (
+      (high_surrogate(c) && invalid_encoding(value)) ||
       expansion_closes(&written, c, value) ||
       (value != HOST_CONTINUATION && expansion_closes(&decoded, c, value))
     )
@@ -974,11 +1005,12 @@ scan_pattern(PatternState *state, TSLexer *lexer, const bool *valid, bool raw) {
 }
 
 enum StringMode {
-  STRING_ESCAPED,
-  STRING_RAW,
-  STRING_FORMAT,
-  STRING_RAW_FORMAT,
-  STRING_OPAQUE
+  STRING_ESCAPED = 0,
+  STRING_RAW = 1,
+  STRING_FORMAT = 2,
+  STRING_BYTES = 4,
+  STRING_TEMPLATE = 8,
+  STRING_OPAQUE = 16
 };
 enum LineTail {
   LINE_FIRST,
@@ -1092,9 +1124,7 @@ static bool raw_pair(const Word *word, char partner) {
 }
 
 static bool format_brace(const Literal *literal, int32_t c) {
-  return (literal->mode == STRING_FORMAT ||
-           literal->mode == STRING_RAW_FORMAT) &&
-    (c == '{' || c == '}');
+  return (literal->mode & STRING_FORMAT) && (c == '{' || c == '}');
 }
 
 static bool closes_cut_name(Literal *literal, int32_t brace) {
@@ -1103,29 +1133,30 @@ static bool closes_cut_name(Literal *literal, int32_t brace) {
   return closes;
 }
 
-static bool string_prefix(const Word *word) {
-  const int first = word->text[0] | 32;
-  return (word->count == 1 && (first == 'r' || first == 'u' || first == 'f')) ||
-    raw_pair(word, 'f');
-}
-
-static enum StringMode prefix_mode(const Word *word) {
-  if (raw_pair(word, 'f')) return STRING_RAW_FORMAT;
-  if (raw_pair(word, 'b')) return STRING_RAW;
-  if (!string_prefix(word)) return STRING_OPAQUE;
-  switch (word->text[0] | 32) {
-    case 'r':
-      return STRING_RAW;
-    case 'f':
-      return STRING_FORMAT;
-    default:
-      return STRING_ESCAPED;
+static uint8_t prefix_mode(const Word *word) {
+  if (word->count == 1) {
+    switch (word->text[0] | 32) {
+      case 'u':
+        return STRING_ESCAPED;
+      case 'r':
+        return STRING_RAW;
+      case 'b':
+        return STRING_BYTES;
+      case 'f':
+        return STRING_FORMAT;
+      case 't':
+        return STRING_TEMPLATE | STRING_FORMAT;
+    }
   }
+  if (raw_pair(word, 'b')) return STRING_RAW | STRING_BYTES;
+  if (raw_pair(word, 'f')) return STRING_RAW | STRING_FORMAT;
+  if (raw_pair(word, 't')) return STRING_RAW | STRING_TEMPLATE | STRING_FORMAT;
+  return STRING_OPAQUE;
 }
 
 static bool starts_literal(const Word *word, TSLexer *lexer) {
   return (word->ascii && quote(lexer->lookahead)) ||
-    (string_prefix(word) && lexer->eof(lexer));
+    (lexer->eof(lexer) && prefix_mode(word) != STRING_OPAQUE);
 }
 
 static enum Next
@@ -1191,11 +1222,12 @@ static enum Token escape_failure(TSLexer *lexer) {
 }
 
 static enum Token
-scan_hex_escape(TSLexer *lexer, int32_t kind, int32_t *decoded) {
+scan_hex_escape(TSLexer *lexer, int32_t kind, int32_t *decoded, bool split) {
   const unsigned count = hex_escape_width(kind);
   uint32_t value = 0;
   unsigned consumed = 0;
   advance(lexer);
+  if (split) lexer->mark_end(lexer);
   for (; consumed < count && hex(lexer->lookahead) >= 0; consumed++) {
     value = value * 16 + (uint32_t)hex(lexer->lookahead);
     advance(lexer);
@@ -1205,7 +1237,7 @@ scan_hex_escape(TSLexer *lexer, int32_t kind, int32_t *decoded) {
     return overflow ? INVALID_ESCAPE : escape_failure(lexer);
   if (overflow) return INVALID_UNICODE_ESCAPE;
   if (decoded) *decoded = (int32_t)value;
-  return ESCAPE_SEQUENCE;
+  return SIMPLE_ESCAPE;
 }
 
 static int32_t expansion_name(const char *name) {
@@ -1234,7 +1266,7 @@ scan_name(Literal *literal, TSLexer *lexer, bool mark, int32_t *decoded) {
         name[length] = '\0';
         *decoded = expansion_name(name);
       }
-      return empty ? INVALID_ESCAPE : ESCAPE_SEQUENCE;
+      return empty ? INVALID_ESCAPE : SIMPLE_ESCAPE;
     }
     if (
       bad_character(c) ||
@@ -1262,29 +1294,55 @@ scan_name(Literal *literal, TSLexer *lexer, bool mark, int32_t *decoded) {
   }
 }
 
-static enum Token
-read_escape(Literal *literal, TSLexer *lexer, bool mark, int32_t *decoded) {
+enum EscapeMode { DECODE_ESCAPE, FIELD_ESCAPE, STRING_ESCAPE };
+static enum Token read_escape(
+  Literal *literal,
+  TSLexer *lexer,
+  enum EscapeMode mode,
+  int32_t *decoded
+) {
+  const bool mark = mode != DECODE_ESCAPE;
+  const bool split = mode == STRING_ESCAPE;
+  if (split) lexer->mark_end(lexer);
   advance(lexer);
   const int32_t kind = lexer->lookahead;
-  const bool raw =
-    literal->mode == STRING_RAW || literal->mode == STRING_RAW_FORMAT;
-  enum Token token = raw ? RAW_ESCAPE : ESCAPE_SEQUENCE;
-  if (bad_character(kind)) {
+  const bool raw = literal->mode & STRING_RAW;
+  const bool bytes = literal->mode & STRING_BYTES;
+  enum Token token = raw ? RAW_ESCAPE : SIMPLE_ESCAPE;
+  if (high_surrogate(kind)) {
+    if (mark) lexer->mark_end(lexer);
+    const int32_t scalar = take_scalar(lexer);
+    if (scalar < 0 || bytes) return ESCAPE_FRAGMENT;
+    if (decoded && !raw) *decoded = control_value(scalar);
+  } else if (bad_character(kind)) {
     token = escape_failure(lexer);
+  } else if (bytes && kind > 0x7f) {
+    token = ESCAPE_FRAGMENT;
   } else if (format_brace(literal, kind)) {
     token = STRING_CONTENT;
   } else if (raw) {
     if (decoded && newline(kind)) *decoded = '\n';
     if (decoded && kind == ')') *decoded = ')';
     consume_character(lexer);
-  } else if (kind == 'x' || kind == 'u' || kind == 'U') {
-    token = scan_hex_escape(lexer, kind, decoded);
-  } else if (kind == 'N') {
+  } else if (kind == 'x' || (!bytes && (kind == 'u' || kind == 'U'))) {
+    token = scan_hex_escape(lexer, kind, decoded, split);
+    if (bytes && token == INVALID_ESCAPE && lexer->lookahead > 0x7f)
+      token = ESCAPE_FRAGMENT;
+    if (split && token == SIMPLE_ESCAPE)
+      return kind == 'x' ? STRING_X : kind == 'u' ? STRING_U : STRING_UPPER_U;
+  } else if (!bytes && kind == 'N') {
     advance(lexer);
-    if (lexer->lookahead == '{')
-      return scan_name(literal, lexer, mark, decoded);
-    token = escape_failure(lexer);
+    if (lexer->lookahead == '{') {
+      token = scan_name(literal, lexer, mark && !split, decoded);
+      if (!split) return token;
+      if (token == SIMPLE_ESCAPE) return STRING_NAMED_ESCAPE;
+      if (token == STRING_END) return STRING_NAME_ERROR;
+    } else token = escape_failure(lexer);
   } else if (octal(kind)) {
+    if (split) {
+      lexer->mark_end(lexer);
+      return STRING_OCTAL;
+    }
     int32_t value = 0;
     for (unsigned i = 0; i < 3 && octal(lexer->lookahead); i++) {
       value = value * 8 + lexer->lookahead - '0';
@@ -1373,6 +1431,17 @@ static bool push_field(FieldStack *stack, FieldFrame frame) {
   return true;
 }
 
+static FieldStack open_field(Literal literal) {
+  FieldStack stack = {0};
+  const FieldFrame field = {
+    .part = FIELD_EXPRESSION,
+    .literal = literal,
+    .depth = 1,
+  };
+  push_field(&stack, field);
+  return stack;
+}
+
 static bool read_field_text(FieldStack *stack, TSLexer *lexer) {
   FieldFrame *frame = &stack->frames[stack->size - 1];
   Literal *literal = &frame->literal;
@@ -1380,7 +1449,7 @@ static bool read_field_text(FieldStack *stack, TSLexer *lexer) {
   if (!literal->triple && newline(c)) return false;
   bool closed = false;
   if (c == '\\') {
-    const enum Token escape = read_escape(literal, lexer, true, NULL);
+    const enum Token escape = read_escape(literal, lexer, FIELD_ESCAPE, NULL);
     closed = escape == STRING_END;
     if (closed || escape == INVALID_ESCAPE || escape == INVALID_UNICODE_ESCAPE)
       stack->invalid = true;
@@ -1427,11 +1496,8 @@ static bool read_field_word(FieldStack *stack, TSLexer *lexer) {
     word.count++;
     advance(lexer);
   }
-  const int first = word.text[0] | 32;
-  const bool raw = raw_pair(&word, 'f') || raw_pair(&word, 't');
-  const bool fields =
-    raw || (word.count == 1 && (first == 'f' || first == 't'));
-  if (!fields || !quote(lexer->lookahead)) return true;
+  const uint8_t mode = prefix_mode(&word);
+  if (!(mode & STRING_FORMAT) || !quote(lexer->lookahead)) return true;
   const int32_t delimiter = lexer->lookahead;
   const unsigned width = consume_quotes(lexer, delimiter, 3);
   const FieldFrame string = {
@@ -1439,7 +1505,7 @@ static bool read_field_word(FieldStack *stack, TSLexer *lexer) {
     .literal = {
       .quote = (uint8_t)delimiter,
       .triple = width == 3,
-      .mode = raw ? STRING_RAW_FORMAT : STRING_FORMAT,
+      .mode = mode,
     },
   };
   return width == 2 || push_field(stack, string);
@@ -1520,29 +1586,32 @@ typedef struct {
   TSLexer *source;
   uint32_t offset;
   uint32_t remaining;
+  bool damaged;
   bool split;
+  bool eof;
 } FieldInput;
 
+static void field_next(FieldInput *input) {
+  input->eof = input->source->eof(input->source);
+  input->lexer.lookahead = input->eof ? 0 : take_scalar(input->source);
+}
+
 static void field_advance(TSLexer *lexer, bool skip) {
+  (void)skip;
   FieldInput *input = (FieldInput *)lexer;
-  if (bad_character(lexer->lookahead)) input->split = true;
-  input->source->advance(input->source, skip);
-  lexer->lookahead = input->source->lookahead;
+  if (bad_character(lexer->lookahead)) input->damaged = true;
   input->offset++;
+  field_next(input);
 }
 
 static bool field_eof(const TSLexer *lexer) {
-  const FieldInput *input = (const FieldInput *)lexer;
-  return input->source->eof(input->source);
+  return ((const FieldInput *)lexer)->eof;
 }
 
 static void field_mark(TSLexer *lexer) {
   FieldInput *input = (FieldInput *)lexer;
-  if (input->split) input->remaining = input->offset;
-  else {
-    input->source->mark_end(input->source);
-    input->offset = 0;
-  }
+  input->remaining = input->offset;
+  input->split = input->damaged;
 }
 
 static enum Token read_field_body(FieldStack *stack, TSLexer *lexer) {
@@ -1562,7 +1631,7 @@ static enum Token read_field_body(FieldStack *stack, TSLexer *lexer) {
   }
   if (stack->exhausted) return ERROR_SENTINEL;
   if (stack->invalid) return INVALID_FORMAT_FIELD;
-  if (!stack->size) return FORMAT_FIELD;
+  if (!stack->size) return FIELD_OPEN;
   return lexer->eof(lexer) ? INCOMPLETE_FORMAT_FIELD : INVALID_FORMAT_FIELD;
 }
 
@@ -1578,43 +1647,151 @@ static enum Token read_format_brace(Scanner *scanner, TSLexer *lexer) {
   if (opening == '}')
     return lexer->eof(lexer) ? INCOMPLETE_FORMAT_FIELD : INVALID_FORMAT_FIELD;
 
-  FieldStack stack = {0};
-  const FieldFrame field = {
-    .part = FIELD_EXPRESSION,
-    .literal = scanner->literal,
-    .depth = 1,
-  };
-  push_field(&stack, field);
+  FieldStack stack = open_field(scanner->literal);
   FieldInput input = {
     .lexer =
-      {.lookahead = lexer->lookahead,
-        .advance = field_advance,
-        .mark_end = field_mark,
-        .eof = field_eof},
+      {.advance = field_advance, .mark_end = field_mark, .eof = field_eof},
     .source = lexer,
   };
+  field_next(&input);
   const enum Token result = read_field_body(&stack, &input.lexer);
   ts_free(stack.frames);
-  if (!input.remaining || result == ERROR_SENTINEL) return result;
+  if (result == ERROR_SENTINEL || (!input.split && result == FIELD_OPEN))
+    return result;
   scanner->field_remaining = input.remaining;
-  if (result == FORMAT_FIELD) return SPLIT_FIELD;
+  if (!input.split) return result;
+  if (result == FIELD_OPEN) return SPLIT_FIELD;
   return result == INCOMPLETE_FORMAT_FIELD ? INCOMPLETE_SPLIT_FIELD
                                            : INVALID_SPLIT_FIELD;
 }
 
-static enum Token field_part(int32_t c) {
-  return bad_character(c) ? bad_character_token(c) : FIELD_TEXT;
+static bool
+scan_field_part(Scanner *scanner, TSLexer *lexer, const bool *valid) {
+  enum Token part = FIELD_TEXT;
+  uint32_t length = 0;
+  while (length < scanner->field_remaining && !lexer->eof(lexer)) {
+    int32_t c = take_scalar(lexer);
+    enum Token token = bad_character(c) ? bad_character_token(c) : FIELD_TEXT;
+    if (length && token != part) break;
+    part = token;
+    length++;
+    lexer->mark_end(lexer);
+  }
+  if (!length) return false;
+  scanner->field_remaining -= length;
+  return emit(lexer, valid, part);
+}
+
+// Whether only layout separates a `=` from the conversion, spec or close.
+static bool debug_specifier(TSLexer *lexer) {
+  for (;;) {
+    while (space(lexer->lookahead)) advance(lexer);
+    const int32_t c = lexer->lookahead;
+    if (c == ':' || c == '}') return true;
+    if (c != '!' && !extra_start(c)) return false;
+    advance(lexer);
+    if (c == '!') {
+      if (lexer->lookahead != '=') return true;
+      advance(lexer);
+      return false;
+    }
+    if (c == '\\' && !newline(lexer->lookahead)) return false;
+    skip_extra(lexer, c);
+  }
+}
+
+static bool scan_field_expression(TSLexer *lexer, Literal literal) {
+  FieldStack stack = open_field(literal);
+  bool content = false;
+  while (stack.size && !lexer->eof(lexer)) {
+    const int32_t c = lexer->lookahead;
+    if (stack.size == 1) {
+      if (c == ':' || c == '}') break;
+      if (c == '!' || c == '=' || c == '<' || c == '>') {
+        advance(lexer);
+        if (lexer->lookahead == '=') advance(lexer);
+        else if (c == '!') break;
+        else if (c == '=' && content && debug_specifier(lexer)) break;
+        lexer->mark_end(lexer);
+        content = true;
+        continue;
+      }
+    }
+    enum FieldPart part = stack.frames[stack.size - 1].part;
+    bool text = part == FIELD_SPEC || part == FIELD_STRING;
+    if (!(text ? read_field_text(&stack, lexer)
+               : read_field_code(&stack, lexer)))
+      break;
+    if (stack.size > 1 || !space(c)) {
+      lexer->mark_end(lexer);
+      content = true;
+    }
+  }
+  ts_free(stack.frames);
+  return content && !stack.exhausted;
 }
 
 static bool
-scan_field_part(Scanner *scanner, TSLexer *lexer, const bool *valid) {
-  const enum Token part = field_part(lexer->lookahead);
-  do {
-    advance(lexer);
-    scanner->field_remaining--;
-  } while (scanner->field_remaining && field_part(lexer->lookahead) == part);
+scan_extra_start(Scanner *scanner, TSLexer *lexer, const bool *valid) {
+  int32_t first = lexer->lookahead;
+  const enum Token token =
+    first == '#' ? COMMENT_START : LINE_CONTINUATION_START;
+  advance(lexer);
   lexer->mark_end(lexer);
-  return emit(lexer, valid, part);
+  if (!scanner->extra_examined) {
+    for (;;) {
+      skip_extra(lexer, first);
+      first = lexer->lookahead;
+      if (!extra_start(first)) break;
+      advance(lexer);
+    }
+    while (space(lexer->lookahead)) advance(lexer);
+  }
+  scanner->extra_examined = false;
+  return emit(lexer, valid, token);
+}
+
+static bool
+scan_valid_field(Scanner *scanner, TSLexer *lexer, const bool *valid) {
+  const int32_t c = lexer->lookahead;
+  if (valid[FORMAT_TEXT]) {
+    if (c == '}') return emit_character(lexer, valid, FIELD_CLOSE);
+    if (c == '{') {
+      advance(lexer);
+      lexer->mark_end(lexer);
+      if (valid[FIELD_ESCAPED_BRACE] && lexer->lookahead == '{')
+        return emit_character(lexer, valid, FIELD_ESCAPED_BRACE);
+      return emit(lexer, valid, FIELD_OPEN);
+    }
+    if (c == '\\') {
+      enum Token token =
+        read_escape(&scanner->literal, lexer, STRING_ESCAPE, NULL);
+      return emit(lexer, valid, token == STRING_CONTENT ? FORMAT_TEXT : token);
+    }
+    do advance(lexer);
+    while (
+      !lexer->eof(lexer) &&
+      lexer->lookahead != '{' &&
+      lexer->lookahead != '}' &&
+      lexer->lookahead != '\\'
+    );
+    lexer->mark_end(lexer);
+    return emit(lexer, valid, FORMAT_TEXT);
+  }
+  if (space(c)) {
+    mark_spaces(lexer);
+    return emit(lexer, valid, LAYOUT);
+  }
+  if (valid[FORMAT_EXPRESSION])
+    return scan_field_expression(lexer, scanner->literal) &&
+      emit(lexer, valid, FORMAT_EXPRESSION);
+  if (valid[CONVERSION_NAME])
+    return emit_character(lexer, valid, CONVERSION_NAME);
+  if (c == '=') return emit_character(lexer, valid, FIELD_DEBUG);
+  if (c == '!') return emit_character(lexer, valid, FIELD_CONVERSION);
+  if (c == ':') return emit_character(lexer, valid, FIELD_COLON);
+  if (c == '}') return emit_character(lexer, valid, FIELD_CLOSE);
+  return extra_start(c) && scan_extra_start(scanner, lexer, valid);
 }
 
 static enum Token read_opening(TSLexer *lexer) {
@@ -1653,7 +1830,7 @@ static bool complete_expansion(Scanner *scanner, TSLexer *lexer, bool in_body) {
   const uint32_t limit =
     scanner->gap_count ? scanner->unmatched_gaps[scanner->gap_count - 1] : 0;
   if (limit == 1) return false;
-  while (!bad_character(lexer->lookahead)) {
+  while (!bad_character(lexer->lookahead) || high_surrogate(lexer->lookahead)) {
     const int32_t c = lexer->lookahead;
     int32_t value = c == '\r' ? '\n' : c;
     if (format_brace(&literal, c)) {
@@ -1665,17 +1842,18 @@ static bool complete_expansion(Scanner *scanner, TSLexer *lexer, bool in_body) {
     } else if (c == literal.quote) {
       if (consume_closing(lexer, &literal)) break;
     } else if (c == '\\') {
-      const enum Token escape = read_escape(&literal, lexer, false, &value);
+      const enum Token escape =
+        read_escape(&literal, lexer, DECODE_ESCAPE, &value);
       if (escape == RAW_ESCAPE) line = CONTENT;
       if (
-        escape != ESCAPE_SEQUENCE &&
+        escape != SIMPLE_ESCAPE &&
         escape != RAW_ESCAPE &&
         escape != STRING_CONTENT
       )
         break;
     } else {
       if (!literal.triple && newline(c)) break;
-      advance(lexer);
+      if (take_scalar(lexer) < 0) break;
       if (c == '(') {
         if (++opened == limit) break;
         depth++;
@@ -1707,9 +1885,30 @@ static bool complete_expansion(Scanner *scanner, TSLexer *lexer, bool in_body) {
   return false;
 }
 
+static bool non_ascii_start(int32_t c) {
+  return c > 0x7f && (!invalid_encoding(c) || high_surrogate(c));
+}
+
 static bool scan_string(Scanner *scanner, TSLexer *lexer, const bool *valid) {
   Literal *literal = &scanner->literal;
+  if (valid[UNICODE_CHARACTER_NAME]) {
+    if (lexer->eof(lexer) || lexer->lookahead == '}') return false;
+    do advance(lexer);
+    while (!lexer->eof(lexer) && lexer->lookahead != '}');
+    lexer->mark_end(lexer);
+    return emit(lexer, valid, UNICODE_CHARACTER_NAME);
+  }
   if (scanner->field_remaining) return scan_field_part(scanner, lexer, valid);
+  if (
+    valid[FORMAT_EXPRESSION] ||
+    valid[FIELD_CLOSE] ||
+    valid[CONVERSION_NAME] ||
+    valid[FIELD_COLON] ||
+    valid[FIELD_CONVERSION] ||
+    valid[FIELD_DEBUG] ||
+    valid[FORMAT_TEXT]
+  )
+    return !lexer->eof(lexer) && scan_valid_field(scanner, lexer, valid);
   if (valid[FIELD_END]) {
     lexer->mark_end(lexer);
     return emit(lexer, valid, FIELD_END);
@@ -1718,11 +1917,34 @@ static bool scan_string(Scanner *scanner, TSLexer *lexer, const bool *valid) {
     return end_string(scanner, lexer, valid, EOF_STRING_CLOSE);
   if (!literal->triple && newline(lexer->lookahead))
     return end_string(scanner, lexer, valid, MISSING_STRING_CLOSE);
-  if (scan_bad_character(scanner, lexer, valid, false)) return true;
   const bool name = valid[NAME_TEXT];
   const enum Token text = name ? NAME_TEXT : STRING_CONTENT;
+  const bool bytes = literal->mode & STRING_BYTES;
+  if (
+    invalid_encoding(lexer->lookahead) ||
+    (bytes && non_ascii_start(lexer->lookahead))
+  ) {
+    bool marked = false;
+    do {
+      if (take_scalar(lexer) < 0) {
+        if (marked) break;
+        return emit_decode_failures(lexer, valid);
+      }
+      lexer->mark_end(lexer);
+      marked = true;
+    } while (bytes && non_ascii_start(lexer->lookahead));
+    return emit(lexer, valid, bytes ? NON_ASCII_IN_BYTES : text);
+  }
+  if (scan_bad_character(scanner, lexer, valid, false)) return true;
   if (lexer->lookahead == '\\' && literal->mode != STRING_OPAQUE) {
-    const enum Token escape = read_escape(literal, lexer, true, NULL);
+    const enum Token escape = read_escape(
+      literal,
+      lexer,
+      valid[STRING_NAMED_ESCAPE] || valid[STRING_X] || valid[STRING_OCTAL]
+        ? STRING_ESCAPE
+        : FIELD_ESCAPE,
+      NULL
+    );
     return emit(
       lexer,
       valid,
@@ -1768,9 +1990,7 @@ static bool scan_string(Scanner *scanner, TSLexer *lexer, const bool *valid) {
     return emit(lexer, valid, opening);
   }
   if ((name || valid[TRAILING_SPACE]) && space(first)) {
-    do advance(lexer);
-    while (space(lexer->lookahead));
-    lexer->mark_end(lexer);
+    mark_spaces(lexer);
     if (valid[LEADING_SPACE]) return emit(lexer, valid, LEADING_SPACE);
     return emit(
       lexer,
@@ -1785,6 +2005,7 @@ static bool scan_string(Scanner *scanner, TSLexer *lexer, const bool *valid) {
     while (
       !bad_character(lexer->lookahead) &&
       lexer->lookahead != literal->quote &&
+      (!bytes || lexer->lookahead <= 0x7f) &&
       (lexer->lookahead != '\\' || literal->mode == STRING_OPAQUE) &&
       (literal->triple || !newline(lexer->lookahead)) &&
       !(expansions && expansion_marker(lexer->lookahead)) &&
@@ -1803,32 +2024,19 @@ static bool scan_string(Scanner *scanner, TSLexer *lexer, const bool *valid) {
   return emit(lexer, valid, text);
 }
 
-static bool
-scan_extra_start(Scanner *scanner, TSLexer *lexer, const bool *valid) {
-  int32_t first = lexer->lookahead;
-  const enum Token token =
-    first == '#' ? COMMENT_START : LINE_CONTINUATION_START;
-  advance(lexer);
-  lexer->mark_end(lexer);
-  if (!scanner->extra_examined) {
-    for (;;) {
-      skip_extra(lexer, first);
-      first = lexer->lookahead;
-      if (!extra_start(first)) break;
-      advance(lexer);
-    }
-    while (space(lexer->lookahead)) advance(lexer);
-  }
-  scanner->extra_examined = false;
-  return emit(lexer, valid, token);
-}
-
 static bool scan_comment(Scanner *scanner, TSLexer *lexer, const bool *valid) {
   if (lexer->eof(lexer) || newline(lexer->lookahead))
     return emit(lexer, valid, COMMENT_END);
-  if (scan_bad_character(scanner, lexer, valid, false)) return true;
-  while (!bad_character(lexer->lookahead) && !newline(lexer->lookahead))
-    advance(lexer);
+  if (!lexer->lookahead && scan_bad_character(scanner, lexer, valid, false))
+    return true;
+  bool content = false;
+  while (!newline(lexer->lookahead) && lexer->lookahead) {
+    if (content && invalid_encoding(lexer->lookahead)) lexer->mark_end(lexer);
+    if (take_scalar(lexer) < 0)
+      return content ? emit(lexer, valid, COMMENT_CONTENT)
+                     : emit_decode_failures(lexer, valid);
+    content = true;
+  }
   lexer->mark_end(lexer);
   return emit(lexer, valid, COMMENT_CONTENT);
 }
@@ -1880,9 +2088,7 @@ static enum LineTail scan_line_tail(TSLexer *lexer) {
 static bool scan_layout(Scanner *scanner, TSLexer *lexer, const bool *valid) {
   if (!space(lexer->lookahead)) return false;
   if (scanner->implicit_join) {
-    do advance(lexer);
-    while (space(lexer->lookahead));
-    lexer->mark_end(lexer);
+    mark_spaces(lexer);
     return emit(lexer, valid, LAYOUT);
   }
   if (newline(lexer->lookahead)) {
@@ -1996,8 +2202,12 @@ static enum Token bare_word_token(const Word *word, bool eof) {
 
 static bool scan_word(Scanner *scanner, TSLexer *lexer, const bool *valid) {
   const Word word = read_word(lexer);
-  const enum Token prefix =
-    string_prefix(&word) ? STRING_PREFIX : INVALID_PREFIX;
+  const uint8_t mode = prefix_mode(&word);
+  enum Token prefix = STRING_PREFIX;
+  if (mode == STRING_OPAQUE) prefix = INVALID_PREFIX;
+  else if (mode & STRING_BYTES) prefix = BYTES_PREFIX;
+  else if (mode & STRING_TEMPLATE) prefix = TEMPLATE_PREFIX;
+  else if (mode == STRING_RAW && lexer->eof(lexer)) prefix = PENDING_RAW_PREFIX;
   const bool literal = starts_literal(&word, lexer);
   const enum Token token =
     literal ? prefix : bare_word_token(&word, lexer->eof(lexer));
@@ -2006,7 +2216,7 @@ static bool scan_word(Scanner *scanner, TSLexer *lexer, const bool *valid) {
     return false;
   }
   if (literal) {
-    scanner->literal.mode = prefix_mode(&word);
+    scanner->literal.mode = mode;
     scanner->next = NEXT_OTHER;
   }
   lexer->mark_end(lexer);
@@ -2230,9 +2440,11 @@ bool tree_sitter_gyp_external_scanner_scan(
       );
     if (pattern_missing_close(lexer, valid)) return true;
   }
-  if (scanner->literal.quote) return scan_string(scanner, lexer, valid);
   if (valid[COMMENT_CONTENT] || valid[COMMENT_END])
     return scan_comment(scanner, lexer, valid);
+  if (valid[LINE_CONTINUATION_END])
+    return scan_line_continuation_end(scanner, lexer, valid);
+  if (scanner->literal.quote) return scan_string(scanner, lexer, valid);
   lexer->mark_end(lexer);
   if (valid[INTEGER_END])
     return lexer->lookahead != '_' && emit(lexer, valid, INTEGER_END);
@@ -2249,8 +2461,6 @@ bool tree_sitter_gyp_external_scanner_scan(
   }
   if (valid[EOF_LINE_CONTINUATION_CONTENT])
     return emit(lexer, valid, EOF_LINE_CONTINUATION_CONTENT);
-  if (valid[LINE_CONTINUATION_END])
-    return scan_line_continuation_end(scanner, lexer, valid);
   if (valid[ROOT_END] && !root_value_continues(scanner, lexer, valid))
     return emit(lexer, valid, ROOT_END);
   if (
@@ -2316,7 +2526,11 @@ bool tree_sitter_gyp_external_scanner_scan(
     return scan_string_start(scanner, lexer, valid, first);
   if (
     word_start(first) &&
-    (valid[STRING_PREFIX] || valid[INVALID_PREFIX] || valid[INVALID_VALUE]) &&
+    (valid[STRING_PREFIX] ||
+      valid[BYTES_PREFIX] ||
+      valid[TEMPLATE_PREFIX] ||
+      valid[INVALID_PREFIX] ||
+      valid[INVALID_VALUE]) &&
     scan_word(scanner, lexer, valid)
   )
     return true;

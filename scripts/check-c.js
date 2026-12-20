@@ -3,18 +3,22 @@ import {
   accessSync,
   constants,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
-import { packageName, root } from "./tree-sitter.js";
+import { packageName, root, tokenName } from "./tree-sitter.js";
 
-const commandTimeoutMs = 60000;
+const commandTimeoutMs = 60_000;
+const diagnosticTimeoutMs = 180_000;
 const commandOutputLimitBytes = 64 * 1024 * 1024;
 const sources = ["src/scanner.c", "test/scanner.test.c"];
 const warnings = ["-Wall", "-Wextra", "-Werror", "-pedantic"];
+
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
     cwd: root,
@@ -112,6 +116,29 @@ function llvmCommands() {
   };
 }
 
+function checkExternalTokenOrder(clang, directory) {
+  const grammar = JSON.parse(
+    readFileSync(join(root, "src/grammar.json"), "utf8"),
+  );
+  const assertions = grammar.externals.map(
+    (external, index) =>
+      `typedef char external_${index}[${tokenName(external)} == ${index} ? 1 : -1];`,
+  );
+  assertions.push(
+    `typedef char external_count[TOKEN_COUNT == ${grammar.externals.length} ? 1 : -1];`,
+  );
+  const path = join(directory, "token-order.c");
+  writeFileSync(path, ['#include "tokens.h"', ...assertions, ""].join("\n"));
+  for (const standard of ["c99", "c17"])
+    run(clang, [
+      `-std=${standard}`,
+      ...warnings,
+      "-Isrc",
+      "-fsyntax-only",
+      path,
+    ]);
+}
+
 function main(args) {
   if (
     args.length > 1 ||
@@ -125,7 +152,10 @@ function main(args) {
   const { clang, clangd, clangFormat } = testing
     ? {
         clang: findExecutable(
-          process.env.CC ?? "cc",
+          process.env.CC ??
+            (process.platform === "darwin"
+              ? "/opt/homebrew/opt/llvm/bin/clang"
+              : "clang"),
           (process.env.PATH ?? "").split(delimiter),
         ),
         clangd: "",
@@ -147,17 +177,16 @@ function main(args) {
   if (!testing) {
     for (const source of sources) {
       run(clang, ["-std=c17", ...warnings, "-Isrc", "-fsyntax-only", source]);
-      run(clangd, [
-        "--log=error",
-        "--tweaks=",
-        `--check=${join(root, source)}`,
-      ]);
+      run(clangd, ["--log=error", "--tweaks=", `--check=${source}`], {
+        timeout: diagnosticTimeoutMs,
+      });
     }
     run(clangFormat, ["--dry-run", "--Werror", ...sources]);
     return;
   }
   const directory = mkdtempSync(join(tmpdir(), `${packageName}-scanner-`));
   try {
+    checkExternalTokenOrder(clang, directory);
     const sanitizers =
       args[0] === "--sanitize"
         ? [

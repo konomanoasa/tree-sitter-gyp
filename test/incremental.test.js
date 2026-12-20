@@ -4,6 +4,16 @@ import { parse, parseMany } from "./support/parser.js";
 
 const histories = [
   {
+    name: "ordinary numeric escapes lose and regain their final digit",
+    source: "{'': '\\x41\\u0041\\101'}",
+    edits: [
+      { byte: 9, deleteBytes: 1, insert: "" },
+      { byte: 9, deleteBytes: 0, insert: "1" },
+      { byte: 15, deleteBytes: 1, insert: "" },
+      { byte: 15, deleteBytes: 0, insert: "1" },
+    ],
+  },
+  {
     name: "global flag edits and list addition reclassify existing filter diagnostics",
     source: "{'sources/': [['exclude', r'(?a)(?u)[z-a]']], 'tail': 0}",
     edits: [
@@ -159,6 +169,14 @@ const histories = [
       { byte: 5, deleteBytes: 1, insert: "rf" },
       { byte: 10, deleteBytes: 1, insert: "" },
       { byte: 10, deleteBytes: 0, insert: ":03d}" },
+    ],
+  },
+  {
+    name: "closing a variable splits ordinary text and deleting its close rejoins it",
+    source: "{'x':'abc<(name)def'}",
+    edits: [
+      { byte: 15, deleteBytes: 1, insert: "" },
+      { byte: 15, deleteBytes: 0, insert: ")" },
     ],
   },
   {
@@ -407,6 +425,24 @@ const histories = [
       { byte: 5, deleteBytes: 1, insert: "" },
       { byte: 5, deleteBytes: 0, insert: "\n " },
       { byte: 3, deleteBytes: 2, insert: "\n" },
+    ],
+  },
+  {
+    name: "filter prefix edits switch between regex, bytes and template contents",
+    source: String.raw`{'sources/': [['exclude', r'\.cc$']]}`,
+    edits: [
+      { byte: 27, deleteBytes: 0, insert: "b" },
+      { byte: 27, deleteBytes: 1, insert: "t" },
+      { byte: 27, deleteBytes: 1, insert: "" },
+    ],
+  },
+  {
+    name: "editing a leading bytes prefix reclassifies adjacent literals and non-ASCII text",
+    source: "{'': b'é' rb'x' t'y'}",
+    edits: [
+      { byte: 5, deleteBytes: 1, insert: "t" },
+      { byte: 5, deleteBytes: 1, insert: "" },
+      { byte: 5, deleteBytes: 0, insert: "B" },
     ],
   },
   {

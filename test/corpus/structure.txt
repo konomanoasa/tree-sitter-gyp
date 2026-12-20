@@ -1170,5 +1170,8 @@ Parentheses preserve the root dictionary and additions preserve their operands
           literal: (string_literal
             prefix: (string_prefix)
             opening: (string_delimiter)
-            content: (format_field)
+            content: (format_field
+              value: (format_expression)
+              (format_spec
+                (format_text)))
             closing: (string_delimiter)))))))

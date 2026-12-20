@@ -181,6 +181,24 @@ function assertCommand(arguments_) {
 
 const finalCaptureCases = [
   {
+    name: "format fields distinguish markers, conversion and format text",
+    source: "{'':f'{2!s:>8}'}",
+    captures: [
+      [0, 1, "punctuation.bracket"],
+      [1, 4, "punctuation.delimiter"],
+      [4, 5, "string"],
+      [5, 6, "punctuation.delimiter"],
+      [6, 7, "punctuation.special"],
+      [8, 9, "punctuation.special"],
+      [9, 10, "character.special"],
+      [10, 11, "punctuation.delimiter"],
+      [11, 13, "string"],
+      [13, 14, "punctuation.special"],
+      [14, 15, "punctuation.delimiter"],
+      [15, 16, "punctuation.bracket"],
+    ],
+  },
+  {
     name: "grouped roots, boolean operands and integer additions",
     source: "({'k':-False+(0xE)})",
     captures: [
@@ -389,12 +407,13 @@ const finalCaptureCases = [
     captures: [[0, 2, "punctuation.bracket"]],
   },
   {
-    name: "raw recovery retains its escape",
+    name: "raw bytes prefix and escape have separate captures",
     source: String.raw`{'': br'\x1'}`,
     captures: [
       [0, 1, "punctuation.bracket"],
       [1, 3, "punctuation.delimiter"],
       [3, 4, "punctuation.delimiter"],
+      [5, 7, "string"],
       [7, 8, "punctuation.delimiter"],
       [8, 10, "string.escape"],
       [10, 11, "string"],
@@ -533,4 +552,26 @@ test("escape fragments highlight up to decoding failures and NUL without capturi
       );
     }
   }
+});
+
+test("string and raw filter escapes keep separate arguments while decoded filter characters retain their spelling", () => {
+  const source = String.raw`{'s':'\x41\101\N{SPACE}', 'sources/':[['include',r'\x41'],['exclude','\x41']]}`;
+  assert.deepEqual(
+    captures(source)
+      .filter(
+        ({ name }) => name === "string.escape" || name === "string.regexp",
+      )
+      .map(({ name, start: [, a], end: [, b] }) => [source.slice(a, b), name]),
+    [
+      ["\\x", "string.escape"],
+      ["41", "string.escape"],
+      ["\\", "string.escape"],
+      ["101", "string.escape"],
+      ["\\N", "string.escape"],
+      ["SPACE", "string.escape"],
+      ["\\x", "string.escape"],
+      ["41", "string.escape"],
+      ["\\x41", "string.regexp"],
+    ],
+  );
 });

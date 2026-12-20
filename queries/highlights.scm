@@ -1,4 +1,14 @@
-(string_content) @string
+[
+  (string_content)
+  (format_text)
+] @string
+
+(format_spec
+  ":" @punctuation.delimiter)
+
+(conversion_name) @character.special
+
+(escaped_brace) @string.escape
 
 (string_prefix) @string
 
@@ -23,7 +33,9 @@
 ] @character.special
 
 [
-  (escape_sequence)
+  (escape_sequence
+    !digits
+    !name)
   (raw_escape)
   (escape_fragment)
   (literal_escape)
@@ -36,6 +48,12 @@
   "\\U"
   "\\N"
 ] @string.escape
+
+(escape_sequence
+  [
+    "\\"
+    (octal_digits)
+  ] @string.escape)
 
 (octal_escape
   [
@@ -113,6 +131,14 @@
     "]"
     "}"
   ] @punctuation.bracket)
+
+(format_field
+  [
+    "{"
+    "}"
+    "="
+    "!"
+  ] @punctuation.special)
 
 (conditional_group
   [

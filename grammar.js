@@ -64,6 +64,7 @@ const lexicalIssues = [
     "unexpected_token",
     "invalid_character",
     "invalid_encoding",
+    "non_ascii_in_bytes",
     "missing_key",
     "unexpected_regex_close",
     "extra_regex_branch",
@@ -74,7 +75,6 @@ const lexicalIssues = [
     "indentation",
     "value",
     "integer",
-    "format_field",
     "escape",
     "regex_escape",
     "regex_group",
@@ -369,7 +369,29 @@ const contextsFor = (kind) =>
   contexts.filter((context) => context.includes(kind));
 const rootContexts = ["root", "parenthesis"];
 
+const literal = ($, kind) =>
+  field("literal", alias($[`_${kind}_literal`], $.string_literal));
+
 const structuralIssues = {
+  ...Object.fromEntries(
+    ["key", "value", "bytes", "template"].map((kind) => [
+      `mixed_${kind}`,
+      {
+        reason: "mixed_string_literal",
+        body: ($) => literal($, kind),
+      },
+    ]),
+  ),
+  ...Object.fromEntries(
+    violation("format_field").map(([id, outcome, reason]) => [
+      id,
+      {
+        outcome,
+        reason,
+        body: ($) => seq($[`_${id}`], optional($._field_text)),
+      },
+    ]),
+  ),
   invalid_split_field: {
     reason: "invalid_format_field",
     body: ($) => alias($._invalid_field_parts, $.format_field),
@@ -783,16 +805,31 @@ const stringClose = ($) =>
   field("closing", alias($._string_end, $.string_delimiter));
 const stringEnd = ($) => choice(stringClose($), absent($, "string_close"));
 
-function literal($, body) {
+function stringRule($, text) {
+  const kinds = [text, "bytes", "template"];
+  const untyped = literal($, "untyped");
   return choice(
-    body,
+    repeat1(untyped),
     seq(
-      field("prefix", $.string_prefix),
-      choice(body, issue($, "eof_string_open")),
+      repeat(untyped),
+      choice(
+        ...kinds.map((kind) => {
+          const matching = literal($, kind);
+          const mixed = kinds
+            .filter((other) => other !== kind)
+            .map((other) => `mixed_${other}`);
+          return seq(
+            matching,
+            repeat(choice(matching, untyped, issue($, ...mixed))),
+          );
+        }),
+      ),
     ),
-    seq(issue($, "invalid_prefix"), $._plain_body),
   );
 }
+
+const prefixedLiteral = ($, prefix, body) =>
+  seq(field("prefix", prefix), choice(body, issue($, "eof_string_open")));
 
 function stringBody($, ...expansions) {
   return seq(
@@ -803,7 +840,7 @@ function stringBody($, ...expansions) {
           "content",
           choice(
             $.string_content,
-            $.escape_sequence,
+            $._escape,
             $.raw_escape,
             $.escape_fragment,
             $.format_field,
@@ -811,6 +848,7 @@ function stringBody($, ...expansions) {
             ...expansions,
           ),
         ),
+        seq($._string_name_error, issue($, "invalid_escape")),
         issue(
           $,
           "invalid_escape",
@@ -820,6 +858,7 @@ function stringBody($, ...expansions) {
           "incomplete_format_field",
           "invalid_split_field",
           "incomplete_split_field",
+          "non_ascii_in_bytes",
           "invalid_character",
           "invalid_encoding",
         ),
@@ -828,9 +867,6 @@ function stringBody($, ...expansions) {
     stringEnd($),
   );
 }
-
-const sourcesKey = ($) =>
-  field("literal", alias($._sources_literal, $.string_literal));
 
 export default grammar({
   name: "gyp",
@@ -853,6 +889,9 @@ export default grammar({
 
   externals: ($) => [
     $.string_prefix,
+    $._pending_raw_prefix,
+    $._bytes_prefix,
+    $._template_prefix,
     $._string_start,
     $._sources_start,
     $._list_open,
@@ -863,8 +902,14 @@ export default grammar({
     ...patternTokens($),
     ...lexicalIssues.map(([id]) => $[`_${id}`]),
     $._string_end,
-    $.string_content,
-    $.escape_sequence,
+    $._string_content,
+    $._simple_escape,
+    $._string_octal,
+    $._string_x,
+    $._string_u,
+    $._string_upper_u,
+    $._string_named_escape,
+    $._string_name_error,
     $.raw_escape,
     $.escape_fragment,
     $._comment_start,
@@ -877,7 +922,17 @@ export default grammar({
     $._integer_end,
     $.boolean,
     $._add,
-    $.format_field,
+    $._field_open,
+    $._field_close,
+    $.format_expression,
+    $._field_debug,
+    $._field_conversion,
+    $.conversion_name,
+    $._field_colon,
+    $.format_text,
+    $._field_escaped_brace,
+    $._invalid_format_field,
+    $._incomplete_format_field,
     $._split_field,
     $._invalid_split_field,
     $._incomplete_split_field,
@@ -965,13 +1020,35 @@ export default grammar({
     _bad_source: ($) =>
       issue($, "unexpected_token", "invalid_character", "invalid_encoding"),
     _bad_run: ($) => repeat1($._bad_source),
-    string: ($) => repeat1(field("literal", $.string_literal)),
-    _key_string: ($) =>
-      repeat1(field("literal", alias($._key_literal, $.string_literal))),
-    _key_literal: ($) => literal($, $._plain_body),
-    string_literal: ($) => literal($, $._value_body),
-    _filters_key: ($) => sourcesKey($),
-    _addition_key: ($) => sourcesKey($),
+    string: ($) => stringRule($, "value"),
+    _key_string: ($) => stringRule($, "key"),
+    _untyped_literal: ($) =>
+      choice(
+        seq(issue($, "invalid_prefix"), $._plain_body),
+        seq(
+          field("prefix", alias($._pending_raw_prefix, $.string_prefix)),
+          issue($, "eof_string_open"),
+        ),
+      ),
+    _key_literal: ($) =>
+      choice($._plain_body, prefixedLiteral($, $.string_prefix, $._plain_body)),
+    _value_literal: ($) =>
+      choice($._value_body, prefixedLiteral($, $.string_prefix, $._value_body)),
+    _bytes_literal: ($) =>
+      prefixedLiteral(
+        $,
+        alias($._bytes_prefix, $.string_prefix),
+        $._plain_body,
+      ),
+    _template_literal: ($) =>
+      prefixedLiteral(
+        $,
+        alias($._template_prefix, $.string_prefix),
+        $._plain_body,
+      ),
+    string_content: ($) => prec.right(repeat1($._string_content)),
+    _filters_key: ($) => literal($, "sources"),
+    _addition_key: ($) => literal($, "sources"),
     _sources_literal: ($) =>
       seq(
         optional(field("prefix", $.string_prefix)),
@@ -979,14 +1056,50 @@ export default grammar({
         field("content", $.string_content),
         stringClose($),
       ),
-    _pattern_string: ($) =>
-      field("literal", alias($._pattern_literal, $.string_literal)),
+    _pattern_string: ($) => literal($, "pattern"),
     _pattern_literal: ($) =>
       seq(
         optional(field("prefix", $.string_prefix)),
         field("opening", alias($._pattern_start, $.string_delimiter)),
         optional(field("content", $.pattern)),
         stringEnd($),
+      ),
+    _escape: ($) =>
+      choice(alias($._simple_escape, $.escape_sequence), $.escape_sequence),
+    escape_sequence: ($) =>
+      choice(
+        seq(
+          alias($._string_octal, "\\"),
+          field("digits", alias(token.immediate(/[0-7]{1,3}/), $.octal_digits)),
+        ),
+        seq(
+          alias($._string_x, "\\x"),
+          field(
+            "digits",
+            alias(token.immediate(/[0-9A-Fa-f]{2}/), $.hexadecimal_digits),
+          ),
+        ),
+        seq(
+          alias($._string_u, "\\u"),
+          field(
+            "digits",
+            alias(token.immediate(/[0-9A-Fa-f]{4}/), $.hexadecimal_digits),
+          ),
+        ),
+        seq(
+          alias($._string_upper_u, "\\U"),
+          field(
+            "digits",
+            alias(token.immediate(/[0-9A-Fa-f]{8}/), $.hexadecimal_digits),
+          ),
+        ),
+        seq(
+          $._string_named_escape,
+          token.immediate("\\N"),
+          field("opening", token.immediate("{")),
+          field("name", $.unicode_character_name),
+          field("closing", token.immediate("}")),
+        ),
       ),
     _pattern_continuation: ($) => alias($._rx_continuation, $.escape_sequence),
     pattern: ($) =>
@@ -1111,6 +1224,38 @@ export default grammar({
         groupEnd($),
       ),
     _plain_body: ($) => stringBody($),
+    format_field: ($) =>
+      seq(
+        field("opening", alias($._field_open, "{")),
+        field("value", $.format_expression),
+        optional(alias($._field_debug, "=")),
+        optional(
+          seq(
+            alias($._field_conversion, "!"),
+            field("conversion", $.conversion_name),
+          ),
+        ),
+        optional($.format_spec),
+        field("closing", alias($._field_close, "}")),
+      ),
+    format_spec: ($) =>
+      seq(
+        alias($._field_colon, ":"),
+        repeat($._format_part),
+        optional(
+          seq(
+            $.format_field,
+            repeat(
+              choice(
+                $._format_part,
+                $.format_field,
+                alias($._field_escaped_brace, $.escaped_brace),
+              ),
+            ),
+          ),
+        ),
+      ),
+    _format_part: ($) => choice($.format_text, $._escape, $.raw_escape),
     ...Object.fromEntries(
       ["", "invalid_", "incomplete_"].flatMap((prefix) => [
         [
@@ -1154,11 +1299,12 @@ export default grammar({
         field("closing", alias($._expansion_close, ")")),
       ),
     variable_name: ($) => repeat1($._name_part),
+    _name_content: ($) => prec.right(repeat1($._name_text)),
     _name_part: ($) =>
       choice(
-        alias($._name_text, $.string_content),
+        alias($._name_content, $.string_content),
         $.raw_escape,
-        $.escape_sequence,
+        $._escape,
         seq(
           alias($._body_paren, $.string_content),
           repeat($._name_part),
@@ -1180,7 +1326,7 @@ export default grammar({
           choice(
             $.string_content,
             $.raw_escape,
-            $.escape_sequence,
+            $._escape,
             $.variable_expansion,
             $.command_expansion,
           ),

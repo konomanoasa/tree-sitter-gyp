@@ -59,11 +59,13 @@ b}'}
       value: (string
         literal: (string_literal
           opening: (string_delimiter)
-          content: (escape_sequence)
+          content: (escape_sequence
+            name: (unicode_character_name))
           closing: (string_delimiter))
         literal: (string_literal
           opening: (string_delimiter)
-          content: (escape_sequence)
+          content: (escape_sequence
+            name: (unicode_character_name))
           closing: (string_delimiter))))))
 
 ==================
@@ -83,11 +85,16 @@ Unicode prefix and escape forms remain literal source
         literal: (string_literal
           prefix: (string_prefix)
           opening: (string_delimiter)
-          content: (escape_sequence)
-          content: (escape_sequence)
-          content: (escape_sequence)
-          content: (escape_sequence)
-          content: (escape_sequence)
+          content: (escape_sequence
+            digits: (hexadecimal_digits))
+          content: (escape_sequence
+            digits: (hexadecimal_digits))
+          content: (escape_sequence
+            digits: (hexadecimal_digits))
+          content: (escape_sequence
+            name: (unicode_character_name))
+          content: (escape_sequence
+            digits: (octal_digits))
           content: (escape_sequence)
           closing: (string_delimiter))))))
 
@@ -182,7 +189,7 @@ Empty named escape is invalid without consuming the closing quote
           closing: (string_delimiter))))))
 
 ==================
-Raw byte and format prefixes preserve raw escapes and distinguish valid formats
+Raw bytes and format literals preserve their escapes across incompatible concatenation
 ==================
 {'': br'\x1' rb'\x1' fr'\x1' rf'\x1'}
 ---
@@ -196,22 +203,6 @@ Raw byte and format prefixes preserve raw escapes and distinguish valid formats
           closing: (string_delimiter)))
       value: (string
         literal: (string_literal
-          issue: (syntax_issue
-            (invalid_syntax
-              (invalid_string_prefix)))
-          opening: (string_delimiter)
-          content: (raw_escape)
-          content: (string_content)
-          closing: (string_delimiter))
-        literal: (string_literal
-          issue: (syntax_issue
-            (invalid_syntax
-              (invalid_string_prefix)))
-          opening: (string_delimiter)
-          content: (raw_escape)
-          content: (string_content)
-          closing: (string_delimiter))
-        literal: (string_literal
           prefix: (string_prefix)
           opening: (string_delimiter)
           content: (raw_escape)
@@ -222,12 +213,30 @@ Raw byte and format prefixes preserve raw escapes and distinguish valid formats
           opening: (string_delimiter)
           content: (raw_escape)
           content: (string_content)
-          closing: (string_delimiter))))))
+          closing: (string_delimiter))
+        issue: (syntax_issue
+          (invalid_syntax
+            (mixed_string_literal
+              literal: (string_literal
+                prefix: (string_prefix)
+                opening: (string_delimiter)
+                content: (raw_escape)
+                content: (string_content)
+                closing: (string_delimiter)))))
+        issue: (syntax_issue
+          (invalid_syntax
+            (mixed_string_literal
+              literal: (string_literal
+                prefix: (string_prefix)
+                opening: (string_delimiter)
+                content: (raw_escape)
+                content: (string_content)
+                closing: (string_delimiter)))))))))
 
 ==================
 Unsupported prefixes keep opaque content and format literals check escapes
 ==================
-{'': rr'\x1' brf'\U00110000' ur'\N{}' b'\x1' f'\x1'}
+{'': rr'\x1' brf'\U00110000' ur'\N{}' f'\x1'}
 ---
 
 (source_file
@@ -238,13 +247,6 @@ Unsupported prefixes keep opaque content and format literals check escapes
           opening: (string_delimiter)
           closing: (string_delimiter)))
       value: (string
-        literal: (string_literal
-          issue: (syntax_issue
-            (invalid_syntax
-              (invalid_string_prefix)))
-          opening: (string_delimiter)
-          content: (string_content)
-          closing: (string_delimiter))
         literal: (string_literal
           issue: (syntax_issue
             (invalid_syntax
@@ -302,7 +304,7 @@ Uninterpreted content at EOF retains a trailing backslash and independent missin
         (missing_dictionary_close)))))
 
 ==================
-Raw prefix recovery at EOF still reports the incomplete raw escape
+An unterminated raw bytes literal reports the incomplete escape and missing quote
 ==================
 {'': br'\
 ---
@@ -316,9 +318,7 @@ Raw prefix recovery at EOF still reports the incomplete raw escape
           closing: (string_delimiter)))
       value: (string
         literal: (string_literal
-          issue: (syntax_issue
-            (invalid_syntax
-              (invalid_string_prefix)))
+          prefix: (string_prefix)
           opening: (string_delimiter)
           issue: (syntax_issue
             (incomplete_syntax
@@ -354,9 +354,9 @@ Prefix at EOF retains the missing opening without inventing a closing
         (missing_dictionary_close)))))
 
 ==================
-Unsupported string prefix preserves the literal
+Bytes literals check hexadecimal escapes and retain the following text
 ==================
-{'': b'text'}
+{'': b'\x1text'}
 ---
 
 (source_file
@@ -368,10 +368,11 @@ Unsupported string prefix preserves the literal
           closing: (string_delimiter)))
       value: (string
         literal: (string_literal
+          prefix: (string_prefix)
+          opening: (string_delimiter)
           issue: (syntax_issue
             (invalid_syntax
-              (invalid_string_prefix)))
-          opening: (string_delimiter)
+              (invalid_escape)))
           content: (string_content)
           closing: (string_delimiter))))))
 
@@ -393,10 +394,6 @@ two''three'''}
         literal: (string_literal
           opening: (string_delimiter)
           content: (string_content)
-          content: (string_content)
-          content: (string_content)
-          content: (string_content)
-          content: (string_content)
           closing: (string_delimiter))))))
 
 ==================
@@ -416,7 +413,8 @@ d}''' '''\N{a'''}
       value: (string
         literal: (string_literal
           opening: (string_delimiter)
-          content: (escape_sequence)
+          content: (escape_sequence
+            name: (unicode_character_name))
           closing: (string_delimiter))
         literal: (string_literal
           opening: (string_delimiter)
@@ -452,7 +450,7 @@ Named escape interrupted by EOF after quotes inside a triple quoted literal is i
         (missing_dictionary_close)))))
 
 ==================
-Triple quoted prefix recovery retains protected physical newlines in each body mode
+An unsupported prefix leaves the kind of the following triple quoted raw bytes literal unconstrained
 ==================
 {'': ur'''a\
 b''' br'''a\
@@ -475,9 +473,7 @@ b'''}
           content: (string_content)
           closing: (string_delimiter))
         literal: (string_literal
-          issue: (syntax_issue
-            (invalid_syntax
-              (invalid_string_prefix)))
+          prefix: (string_prefix)
           opening: (string_delimiter)
           content: (string_content)
           content: (raw_escape)

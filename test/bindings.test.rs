@@ -54,6 +54,7 @@ fn fields_and_ranges(tree: &Tree) -> Vec<String> {
 
 #[test]
 fn resumed_parses_keep_the_fields_of_repeated_parts() {
+  const REPETITIONS: std::ops::RangeInclusive<usize> = 20..=50;
   let mut parser = Parser::new();
   parser.set_language(&grammar::LANGUAGE.into()).unwrap();
   for (head, part, tail) in [
@@ -63,7 +64,8 @@ fn resumed_parses_keep_the_fields_of_repeated_parts() {
     ("{'a': f'{1", "\u{0}1", "}'}"),
     ("{'sources/': [['include', r'[a", "\\q-a", "]']]}"),
   ] {
-    for count in 20..=50 {
+    let mut interrupted = false;
+    for count in REPETITIONS {
       let source = format!("{head}{}{tail}", part.repeat(count));
       let mut read = |offset: usize, _: Point| &source.as_bytes()[offset..];
       let uninterrupted =
@@ -83,6 +85,8 @@ fn resumed_parses_keep_the_fields_of_repeated_parts() {
         if stopped.is_some() {
           break;
         }
+        assert_eq!(calls, stop, "{source:?}");
+        interrupted = true;
         let resumed = parser.parse_with_options(&mut read, None, None).unwrap();
         assert_eq!(
           fields_and_ranges(&resumed),
@@ -91,5 +95,6 @@ fn resumed_parses_keep_the_fields_of_repeated_parts() {
         );
       }
     }
+    assert!(interrupted, "no interruption for repeated {part:?}");
   }
 }

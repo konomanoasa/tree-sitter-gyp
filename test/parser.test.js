@@ -315,13 +315,26 @@ test("a reversed regex range at EOF respects the remaining octal digits and thei
 });
 
 test("long alternatives, nested groups and an unfinished class retain their structure after an edit", () => {
+  const alternativeCount = 512;
+  const groupDepth = 120;
+  const classCharacterCount = 768;
   const cases = [
-    [Array(512).fill("a").join("|"), "concatenation", 512, []],
-    [`${"(".repeat(120)}a${")".repeat(120)}`, "capturing_group", 120, []],
     [
-      `[${"a".repeat(768)}`,
+      Array(alternativeCount).fill("a").join("|"),
+      "concatenation",
+      alternativeCount,
+      [],
+    ],
+    [
+      `${"(".repeat(groupDepth)}a${")".repeat(groupDepth)}`,
+      "capturing_group",
+      groupDepth,
+      [],
+    ],
+    [
+      `[${"a".repeat(classCharacterCount)}`,
       "class_character",
-      768,
+      classCharacterCount,
       ["missing_regex_class_close"],
     ],
   ];
@@ -986,12 +999,99 @@ test("invalid bytes after a line continuation marker do not duplicate missing ne
   }
 });
 
+test("bytes literals split byte escapes but leave Unicode escape payloads as text", () => {
+  const source = String.raw`{'k':B'\xFF\377\u1\U2\N{x}' + 'text'}`;
+  const tree = parse(source);
+  assert.equal(tree.hasError, false);
+  assert.deepEqual(issues(tree), []);
+  const literal = [...walk(tree)].find(
+    (node) => node.type === "string_literal" && node.start[1] === 5,
+  );
+  assert.deepEqual(
+    literal.children
+      .filter((node) => node.field === "content")
+      .map((node) => [node.type, source.slice(node.start[1], node.end[1])]),
+    [
+      ["escape_sequence", "\\xFF"],
+      ["escape_sequence", "\\377"],
+      ["escape_sequence", "\\u"],
+      ["string_content", "1"],
+      ["escape_sequence", "\\U"],
+      ["string_content", "2"],
+      ["escape_sequence", "\\N"],
+      ["string_content", "{x}"],
+    ],
+  );
+});
+
+test("adjacent literals report only incompatible kinds and preserve each literal", () => {
+  const cases = [
+    ["{'k':'a' rb'b' f'c'}", "rb'b'"],
+    ["{'k':t'a' b'b' rt'c'}", "b'b'"],
+    ["{'k':b'a' t'b'}", "t'b'"],
+    ["{t'a' 'b':1}", "'b'"],
+    ["{b'a' 'b':1}", "'b'"],
+    ["{'k':f'a' T'b'}", "T'b'"],
+  ];
+  for (const [i, tree] of parseMany(
+    cases.map(([source]) => source),
+  ).entries()) {
+    const [source, bad] = cases[i];
+    const start = source.indexOf(bad);
+    assert.equal(tree.hasError, false, source);
+    assert.deepEqual(
+      issues(tree),
+      [
+        {
+          outcome: "invalid_syntax",
+          reason: "mixed_string_literal",
+          start: [0, start],
+          end: [0, start + bad.length],
+        },
+      ],
+      source,
+    );
+    const mixed = [...walk(tree)].find(
+      (node) => node.type === "mixed_string_literal",
+    );
+    assert.deepEqual(
+      mixed.children.map(({ field, type }) => [field, type]),
+      [["literal", "string_literal"]],
+      source,
+    );
+  }
+});
+
+test("an adjacent raw bytes prefix at EOF has its own missing opening quote", () => {
+  const tree = parse("{'a': 'b' rb");
+  assert.deepEqual(issues(tree), [
+    {
+      outcome: "invalid_syntax",
+      reason: "mixed_string_literal",
+      start: [0, 10],
+      end: [0, 12],
+    },
+    {
+      outcome: "incomplete_syntax",
+      reason: "missing_string_open",
+      start: [0, 12],
+      end: [0, 12],
+    },
+    {
+      outcome: "incomplete_syntax",
+      reason: "missing_dictionary_close",
+      start: [0, 12],
+      end: [0, 12],
+    },
+  ]);
+});
+
 test("unsupported prefix bodies retain decoding failures without derived escape issues", () => {
   for (const { byte, reason } of [
     { byte: 0, reason: "invalid_character" },
     { byte: 0xff, reason: "invalid_encoding" },
   ]) {
-    const sources = ["br", "rr"].map((prefix) =>
+    const sources = ["bf", "rr"].map((prefix) =>
       Buffer.concat([
         Buffer.from(`{'': ${prefix}'\\`),
         Buffer.from([byte]),
@@ -1648,12 +1748,6 @@ test("a missing separator or parenthesis before a bare word is incomplete only w
       word: [5, 8],
     },
     {
-      source: "{'a': 'b' rb",
-      reason: "missing_comma",
-      outcome: "incomplete_syntax",
-      word: [10, 12],
-    },
-    {
       source: "['a' \\ _",
       reason: "missing_comma",
       outcome: "incomplete_syntax",
@@ -1949,7 +2043,9 @@ test("only a nonleading LF before the first closing parenthesis blocks each expa
 
 test("literal recovery retains its own issues and independently complete expansions", () => {
   const cases = [
-    { literal: "br'<(x)'", names: [], reasons: ["invalid_string_prefix"] },
+    { literal: "br'<(x)'", names: [], reasons: [] },
+    { literal: "b'<!(@x)'", names: [], reasons: [] },
+    { literal: "bf'<(x)'", names: [], reasons: ["invalid_string_prefix"] },
     { literal: "fr'<(x)'", names: ["x"], reasons: [] },
     {
       literal: String.raw`'<!(echo \xG <(x))'`,
@@ -2078,6 +2174,18 @@ test("integers split prefixes, digit runs and separators only for valid operands
 test("format fields separate Python source from literal GYP expansions and escapes", () => {
   const cases = [
     {
+      literal: String.raw`Tr'<(outside)\x1{1!s:>{2}}'`,
+      fields: ["{1!s:>{2}}", "{2}"],
+      names: [],
+      reasons: [],
+    },
+    {
+      literal: "t'{2!z}'",
+      fields: [],
+      names: [],
+      reasons: ["invalid_format_field"],
+    },
+    {
       literal: `f"{'>(inside)'}<(outside)"`,
       fields: ["{'>(inside)'}"],
       names: ["outside"],
@@ -2091,7 +2199,7 @@ test("format fields separate Python source from literal GYP expansions and escap
     },
     {
       literal: String.raw`Fr'{{literal}}\{1!s:>{2}}'`,
-      fields: ["{1!s:>{2}}"],
+      fields: ["{1!s:>{2}}", "{2}"],
       names: [],
       reasons: [],
     },
@@ -2122,13 +2230,13 @@ test("format fields separate Python source from literal GYP expansions and escap
     },
     {
       literal: `f'{2:{""}{{>5}'`,
-      fields: [`{2:{""}{{>5}`],
+      fields: [`{2:{""}{{>5}`, '{""}'],
       names: [],
       reasons: [],
     },
     {
       literal: `f'{2:{3:{1}}}'`,
-      fields: ["{2:{3:{1}}}"],
+      fields: ["{2:{3:{1}}}", "{3:{1}}", "{1}"],
       names: [],
       reasons: [],
     },
@@ -2198,6 +2306,73 @@ test("format fields separate Python source from literal GYP expansions and escap
   }
 });
 
+test("a debug sign ends the expression only before layout and a conversion, spec or close", () => {
+  const cases = [
+    { field: "{a=!=1}", parts: [["format_expression", "a=!=1"]] },
+    { field: "{a=!=}", parts: [["format_expression", "a=!="]] },
+    { field: "{a=#c\n b}", parts: [["format_expression", "a=#c\n b"]] },
+    {
+      field: "{a= \\\n!r}",
+      parts: [
+        ["format_expression", "a"],
+        ["=", "="],
+        ["line_continuation", "\\\n"],
+        ["!", "!"],
+        ["conversion_name", "r"],
+      ],
+    },
+    {
+      field: "{a=\\\n#c\n}",
+      parts: [
+        ["format_expression", "a"],
+        ["=", "="],
+        ["line_continuation", "\\\n"],
+        ["comment", "#c"],
+      ],
+    },
+    {
+      field: "{a!r # c\n}",
+      parts: [
+        ["format_expression", "a"],
+        ["!", "!"],
+        ["conversion_name", "r"],
+        ["comment", "# c"],
+      ],
+    },
+    {
+      field: "{2!s\\\n:>4}",
+      parts: [
+        ["format_expression", "2"],
+        ["!", "!"],
+        ["conversion_name", "s"],
+        ["line_continuation", "\\\n"],
+        ["format_spec", ":>4"],
+      ],
+    },
+  ];
+  const sources = cases.map(({ field }) => `{'k':f'${field}'}`);
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const lines = sources[i].split("\n");
+    const offset = ([row, column]) =>
+      lines
+        .slice(0, row)
+        .reduce((total, line) => total + line.length + 1, column);
+    const field = [...walk(tree)].find((node) => node.type === "format_field");
+    assert.equal(tree.hasError, false, sources[i]);
+    assert.deepEqual(issues(tree), [], sources[i]);
+    assert.deepEqual(
+      field.children
+        .slice(1, -1)
+        .map((node) => [
+          node.type,
+          sources[i].slice(offset(node.start), offset(node.end)),
+        ]),
+      cases[i].parts,
+      sources[i],
+    );
+  }
+});
+
 test("a quote that can still open a string keeps the rest of the input in the unfinished field", () => {
   const prefix = "{'k': f'";
   for (const field of ["{'a", "{'}", "{', 1", "{'a\\'", "{'a' + 'b"]) {
@@ -2242,14 +2417,20 @@ test("a quote that can still open a string keeps the rest of the input in the un
 });
 
 test("a confirmed outer quote leaves the next entry and dictionary close outside the field", () => {
-  for (const [field, tail] of [
-    ["{", ', "next": 1}\n'],
-    ["{a!r", ", 'next': 1}"],
-    ["{a:", ", 'next': 1}"],
-    [String.raw`{f"""\N{a"""}`, ", 'next': 1}"],
+  for (const { field, tail, following } of [
+    { field: "{", tail: ', "next": 1}\n', following: [] },
+    { field: "{a!r", tail: ", 'next': 1}", following: [] },
+    { field: "{a:", tail: ", 'next': 1}", following: [] },
+    { field: String.raw`{f"""\N{a"""}`, tail: ", 'next': 1}", following: [] },
+    {
+      field: "{)",
+      tail: ', "\0": 1}',
+      following: [{ reason: "invalid_character", offset: 3 }],
+    },
   ]) {
     const prefix = "{'k': f'";
     const source = `${prefix}${field}'${tail}`;
+    const tailStart = prefix.length + field.length + 1;
     const tree = parse(source);
     assert.equal(tree.hasError, false, source);
     assert.deepEqual(
@@ -2261,6 +2442,12 @@ test("a confirmed outer quote leaves the next entry and dictionary close outside
           start: [0, prefix.length],
           end: [0, prefix.length + field.length],
         },
+        ...following.map(({ reason, offset }) => ({
+          outcome: "invalid_syntax",
+          reason,
+          start: [0, tailStart + offset],
+          end: [0, tailStart + offset + 1],
+        })),
       ],
       source,
     );
