@@ -17,7 +17,7 @@
     }
   ],
   "metadata": {
-    "version": "0.4.0",
+    "version": "0.5.0",
     "description": "Tree-sitter grammar for GYP.",
     "license": "MIT",
     "links": {
