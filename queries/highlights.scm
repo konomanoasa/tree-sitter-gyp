@@ -1,16 +1,11 @@
 [
   (string_content)
+  (string_prefix)
   (format_text)
 ] @string
 
 (format_spec
   ":" @punctuation.delimiter)
-
-(conversion_name) @character.special
-
-(escaped_brace) @string.escape
-
-(string_prefix) @string
 
 (string_delimiter) @punctuation.delimiter
 
@@ -28,6 +23,7 @@
 ] @string.regexp
 
 [
+  (conversion_name)
   (wildcard)
   (character_class_escape)
 ] @character.special
@@ -38,6 +34,7 @@
     !name)
   (raw_escape)
   (escape_fragment)
+  (escaped_brace)
   (literal_escape)
   (control_escape)
   (backspace_escape)

@@ -61,6 +61,30 @@ test("only directly written static sources filter pairs acquire a pattern", () =
   }
 });
 
+test("unclosed nested sources lists retain every dictionary, filter and missing close at EOF", () => {
+  const filters = "{'sources/': [['include', r'x'], ".repeat(32);
+  for (const { source, depth, patterns } of [
+    { source: "{'sources/': [".repeat(10), depth: 10, patterns: 0 },
+    { source: `{'other': [${filters}`, depth: 33, patterns: 32 },
+  ]) {
+    const tree = parse(source);
+    assert.equal(tree.hasError, false);
+    const nodes = [...walk(tree)];
+    assert.equal(nodes.filter((n) => n.type === "dictionary").length, depth);
+    assert.equal(nodes.filter((n) => n.type === "pattern").length, patterns);
+    const eof = [0, source.length];
+    assert.deepEqual(
+      issues(tree),
+      Array.from({ length: 2 * depth }, (_, i) => ({
+        outcome: "incomplete_syntax",
+        reason: i % 2 === 0 ? "missing_list_close" : "missing_dictionary_close",
+        start: eof,
+        end: eof,
+      })),
+    );
+  }
+});
+
 test("parentheses around a filter pair, operation or literal affect only that pair", () => {
   const source =
     "{'sources/': [['include', 'a'], (['exclude', 'b']), " +
@@ -172,44 +196,94 @@ test("list addition preserves filters inside independently keyed dictionaries", 
   );
 });
 
-test("global ASCII and Unicode flags conflict at the later flag set in the same literal", () => {
+test("global and scoped flags retain every set even when the flags conflict", () => {
   const cases = [
-    ["r'(?a)(?#gap)(?iu)b'", "iu"],
-    [String.raw`'(?x)(?u) # gap\n(?\x61)b'`, String.raw`\x61`],
-    ["r'(?a)(?ia)(?u:b)'", ""],
-    ["r'(?u)(?a:b)(?u:c)'", ""],
+    [
+      "r'(?a)(?#gap)(?iu)b'",
+      [
+        ["enable", "a"],
+        ["enable", "iu"],
+      ],
+    ],
+    [
+      String.raw`'(?x)(?u) # gap\n(?\x61)b'`,
+      [
+        ["enable", "x"],
+        ["enable", "u"],
+        ["enable", String.raw`\x61`],
+      ],
+    ],
+    [
+      "r'(?a)(?ia)(?u:b)'",
+      [
+        ["enable", "a"],
+        ["enable", "ia"],
+        ["enable", "u"],
+      ],
+    ],
+    [
+      "r'(?L)(?aLu:b)'",
+      [
+        ["enable", "L"],
+        ["enable", "aLu"],
+      ],
+    ],
+    [
+      "r'(?i-i:b)'",
+      [
+        ["enable", "i"],
+        ["disable", "i"],
+      ],
+    ],
   ];
   const sources = cases.map(
-    ([literal]) =>
-      `{'日': 0, 'sources/': [['include', ${literal}], ['exclude', r'(?a)c'], ['include', r'(?u)d']]}`,
+    ([literal]) => `{'日': 0, 'sources/': [['include', ${literal}]]}`,
   );
   for (const [i, tree] of parseMany(sources).entries()) {
     const source = sources[i];
-    const [, flags] = cases[i];
-    const groups = [...walk(tree)].filter(
-      (node) => node.type === "global_flags",
-    );
+    const bytes = Buffer.from(source);
     assert.equal(tree.hasError, false, source);
-    if (flags) {
-      const start = Buffer.byteLength(source.slice(0, source.indexOf(flags)));
-      const expected = [
-        {
-          outcome: "invalid_syntax",
-          reason: "invalid_regex_group",
-          start: [0, start],
-          end: [0, start + flags.length],
-        },
-      ];
-      assert.deepEqual(issues(tree), expected, source);
-      assert.ok(
-        groups.some((group) =>
-          group.children.some((node) => node.field === "issue"),
-        ),
-        source,
-      );
-    } else {
-      assert.deepEqual(issues(tree), [], source);
-    }
+    assert.deepEqual(issues(tree), [], source);
+    assert.deepEqual(
+      [...walk(tree)]
+        .filter((node) => node.type === "flag_set")
+        .map((node) => [
+          node.field,
+          bytes.subarray(node.start[1], node.end[1]).toString(),
+        ]),
+      cases[i][1],
+      source,
+    );
+  }
+});
+
+test("conflicting x flags preserve the enclosing layout and repeated flags act once", () => {
+  const literal = "literal_character";
+  const verbose = "verbose_whitespace";
+  const cases = [
+    ["(?x-x:a b)", [literal]],
+    ["(?x)(?x-x:a b)", [verbose]],
+    ["(?xx-xx:a b)", [literal]],
+    ["(?x)(?xx-xx:a b)", [verbose]],
+    ["(?xx:a b) c", [verbose, literal]],
+    ["(?x)(?-xx:a b) c", [literal, verbose]],
+    ["(?x:(?x-x:a b) c) d", [verbose, verbose, literal]],
+    ["(?x)(?-x:(?x-x:a b) c) d", [literal, literal, verbose]],
+  ];
+  const sources = cases.map(
+    ([pattern]) => `{'sources/': [['include', r'${pattern}']]}`,
+  );
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const source = sources[i];
+    assert.equal(tree.hasError, false, source);
+    assert.deepEqual(issues(tree), [], source);
+    assert.deepEqual(
+      [...walk(tree)]
+        .filter((node) => source.slice(node.start[1], node.end[1]) === " ")
+        .map((node) => node.type),
+      cases[i][1],
+      source,
+    );
   }
 });
 
@@ -633,7 +707,9 @@ test("metadata declares one node for every field that holds a single part", () =
     { type: "source_file", field: "body", required: false },
     { type: "unary_expression", field: "operand", required: false },
     { type: "class_range", field: "start", required: true },
+    { type: "class_range", field: "operator", required: false },
     { type: "class_range", field: "end", required: false },
+    { type: "global_flags", field: "enable", required: true },
     { type: "global_flags", field: "closing", required: true },
     { type: "named_backreference", field: "closing", required: true },
   ];
@@ -641,6 +717,41 @@ test("metadata declares one node for every field that holds a single part", () =
     const node = metadata.find((entry) => entry.type === type && entry.named);
     const { multiple, required: actual } = node.fields[field];
     assert.deepEqual([multiple, actual], [false, required], `${type}.${field}`);
+  }
+});
+
+test("field lookups return the first direct child with the field but no descendant of a child", () => {
+  const parser = new Parser();
+  parser.setLanguage(language);
+  const fields = new Set(
+    metadata.flatMap((entry) => Object.keys(entry.fields ?? {})),
+  );
+  for (const source of [
+    "{}",
+    "(({}))",
+    "[('a'), x] + -(1)",
+    "+T",
+    "{'a' 'b': [], 'c' b'd': {'e': 'f'}, b'g' 'h': t'i' 'j'}",
+    "{('a'): 1, 'b' + ('c'): 2, (3): 4, 5 + 6: 7, -('d'): 8}",
+    "{'k': f'{a\0}{b\0!x}', 'l': f'{c\0",
+    "{'sources/': [['include', 'a']], 'z': [{'sources/': [['b']] + []}]}",
+    "{'sources/': [['include', r'(?i)(?P<n>a*)|(b(?>c)(?:d))(?(n)e|f)(?q:g)']]}",
+    "{'sources/': [['exclude', r'(?x)(?=a)(?!b)(?<=c)(?<!d)(?i-x:e|f)*']]}",
+  ]) {
+    const nodes = [parser.parse(source).rootNode];
+    for (const node of nodes) {
+      nodes.push(...node.children);
+      for (const field of fields) {
+        const direct = node.children.find(
+          (_, index) => node.fieldNameForChild(index) === field,
+        );
+        assert.equal(
+          node.childForFieldName(field)?.id,
+          direct?.id,
+          `${node.type}.${field} in ${JSON.stringify(source)}`,
+        );
+      }
+    }
   }
 });
 
@@ -944,6 +1055,42 @@ test("every prefix of valid nested literals can be completed without an invalid 
   for (const tree of parseMany(complete)) assert.deepEqual(issues(tree), []);
 });
 
+test("comments and continuations stay separate extras and leave the next indentation visible", () => {
+  const parser = new Parser();
+  parser.setLanguage(language);
+  const source =
+    "\n  # pre\r\n \t#\n  \\\n{'k': [\n# one\n #two\n\\\n\n#three\r\n]}";
+  const root = parser.parse(source).rootNode;
+  assert.equal(root.hasError, false);
+  const extras = new Parser.Query(
+    language,
+    "[(comment) (line_continuation)] @extra",
+  );
+  assert.deepEqual(
+    extras
+      .captures(root)
+      .map(({ node }) => [
+        node.parent?.type,
+        node.isExtra,
+        node.text,
+        node.children.map((child) => child.text),
+      ]),
+    [
+      ["source_file", true, "# pre", ["#", " pre"]],
+      ["source_file", true, "#", ["#"]],
+      ["source_file", true, "\\\n", ["\\"]],
+      ["list", true, "# one", ["#", " one"]],
+      ["list", true, "#two", ["#", "two"]],
+      ["list", true, "\\\n", ["\\"]],
+      ["list", true, "#three", ["#", "three"]],
+    ],
+  );
+  assert.deepEqual(
+    root.descendantsOfType("invalid_indentation").map((node) => node.text),
+    ["  "],
+  );
+});
+
 test("layout between container tokens preserves values and ownership", () => {
   const layouts = [
     " ",
@@ -1067,6 +1214,8 @@ test("UTF-16 buffer boundaries preserve the source text of each leaf", () => {
     ["#a日本😀éz\n", "a日本😀éz"],
     ["{'k':'<(a😀)'}", "a😀"],
     ["{'k':'\\😀'}", "\\😀"],
+    ["{'k':'\\N{a😀b}'}", "a😀b"],
+    ["{'k':f'{a😀b}'}", "a😀b"],
   ]) {
     const index = source.search(/[\ud800-\udbff]/);
     for (let bufferSize = 2; bufferSize <= index + 2; bufferSize++) {
@@ -1078,12 +1227,49 @@ test("UTF-16 buffer boundaries preserve the source text of each leaf", () => {
   }
 });
 
-test("consecutive lone UTF-16 surrogates in strings and comments are one invalid_encoding issue", () => {
+test("UTF-16 splits preserve issue types and ranges and keep lone surrogates separate from pairs", () => {
   const parser = new Parser();
   parser.setLanguage(language);
   for (const { source, expected } of [
+    { source: "{'k':😀}", expected: [["invalid_value", 5, 7]] },
+    { source: "{'k':a😀b}", expected: [["invalid_value", 5, 9]] },
+    { source: "{'k':True😀}", expected: [["invalid_value", 5, 11]] },
+    { source: "{'k':1😀}", expected: [["invalid_integer", 5, 8]] },
+    { source: "{'k':0x😀}", expected: [["invalid_integer", 5, 9]] },
+    { source: "{'k':1\ud83d}", expected: [["invalid_encoding", 6, 7]] },
+    {
+      source: "{'k':0x\ud83d}",
+      expected: [
+        ["invalid_integer", 5, 7],
+        ["invalid_encoding", 7, 8],
+      ],
+    },
+    { source: "{'k':'\\x1😀'}", expected: [["invalid_escape", 6, 9]] },
+    {
+      source: "{'k':\\😀}",
+      expected: [
+        ["missing_line_continuation_newline", 6, 6],
+        ["invalid_value", 6, 8],
+      ],
+    },
+    {
+      source: "{'k':\ud83d😀\ud83d}",
+      expected: [
+        ["invalid_encoding", 5, 6],
+        ["invalid_value", 6, 8],
+        ["invalid_encoding", 8, 9],
+      ],
+    },
     { source: "{'k':'\ud83d\ud83d'}", expected: [["invalid_encoding", 6, 8]] },
     { source: "{'k':'\ude00\ud83d'}", expected: [["invalid_encoding", 6, 8]] },
+    {
+      source: "{'k':b'é\ude00😀'}",
+      expected: [
+        ["non_ascii_in_bytes", 7, 8],
+        ["invalid_encoding", 8, 9],
+        ["non_ascii_in_bytes", 9, 11],
+      ],
+    },
     {
       source: "{'k':b'😀\ud83d\ud83d'}",
       expected: [
@@ -1096,20 +1282,42 @@ test("consecutive lone UTF-16 surrogates in strings and comments are one invalid
       expected: [["invalid_encoding", 1, 4]],
     },
   ]) {
-    const root = parser.parse(source).rootNode;
-    assert.equal(root.hasError, false, source);
-    assert.deepEqual(
-      root
-        .descendantsOfType("syntax_issue")
-        .map((node) => [
-          node.firstNamedChild?.firstNamedChild?.type,
-          node.startIndex,
-          node.endIndex,
-        ]),
-      expected,
-      source,
-    );
+    for (let bufferSize = 2; bufferSize <= source.length; bufferSize++) {
+      const root = parser.parse(source, null, { bufferSize }).rootNode;
+      assert.equal(root.hasError, false, source);
+      assert.deepEqual(
+        root
+          .descendantsOfType("syntax_issue")
+          .map((node) => [
+            node.firstNamedChild?.firstNamedChild?.type,
+            node.startIndex,
+            node.endIndex,
+          ]),
+        expected,
+        source,
+      );
+    }
   }
+});
+
+test("a named escape fragment stops before a lone surrogate after a split pair", () => {
+  const parser = new Parser();
+  parser.setLanguage(language);
+  const source = "{'k':'\\N{a😀\ud83d}'}";
+  const root = parser.parse(source, null, { bufferSize: 2 }).rootNode;
+  assert.equal(root.hasError, false);
+  assert.deepEqual(
+    root
+      .descendantsOfType("string_literal")[1]
+      .children.map((node) => [node.type, node.text]),
+    [
+      ["string_delimiter", "'"],
+      ["escape_fragment", "\\N{a😀"],
+      ["syntax_issue", "\ud83d"],
+      ["string_content", "}"],
+      ["string_delimiter", "'"],
+    ],
+  );
 });
 
 test("format fields separate delimiters, conversion, nested fields and continuous format text", () => {
@@ -1122,6 +1330,7 @@ test("format fields separate delimiters, conversion, nested fields and continuou
     "{x:>8}": ["{", "x", ":", ">8", "}"],
     "{ x = !r:>8}": ["{", "x", "=", "!", "r", ":", ">8", "}"],
     "{x:>10.{p}f}": ["{", "x", ":", ">10.", "{", "p", "}", "f", "}"],
+    "{x:>{𝒜 #c\n}}": ["{", "x", ":", ">", "{", "𝒜", "#", "c", "}", "}"],
     "{x:ab\\x41cd}": ["{", "x", ":", "ab", "\\x", "41", "cd", "}"],
     "{𝒜:>8}": ["{", "𝒜", ":", ">8", "}"],
   })) {

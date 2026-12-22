@@ -1,8 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import language from "@konomanoasa/tree-sitter-gyp";
+import Parser from "tree-sitter";
 import { parse, parseMany } from "./support/parser.js";
 
+const nestedFilters = "{'sources/': [['exclude', r'['], ".repeat(12);
 const histories = [
+  {
+    name: "a deeply nested filter list closes, becomes an addition and reopens",
+    source: nestedFilters,
+    edits: [
+      { byte: nestedFilters.length, deleteBytes: 0, insert: "]" },
+      { byte: nestedFilters.length + 1, deleteBytes: 0, insert: " + []" },
+      { byte: nestedFilters.length + 1, deleteBytes: 5, insert: "" },
+      { byte: nestedFilters.length, deleteBytes: 1, insert: "" },
+    ],
+  },
   {
     name: "ordinary numeric escapes lose and regain their final digit",
     source: "{'': '\\x41\\u0041\\101'}",
@@ -14,7 +27,7 @@ const histories = [
     ],
   },
   {
-    name: "global flag edits and list addition reclassify existing filter diagnostics",
+    name: "global flag edits and list addition preserve or remove the static pattern",
     source: "{'sources/': [['exclude', r'(?a)(?u)[z-a]']], 'tail': 0}",
     edits: [
       { byte: 30, deleteBytes: 1, insert: "u" },
@@ -159,6 +172,18 @@ const histories = [
       { byte: 9, deleteBytes: 0, insert: "日" },
       { byte: 10, deleteBytes: 1, insert: "" },
       { byte: 9, deleteBytes: 2, insert: "日" },
+    ],
+  },
+  {
+    name: "extending and shortening a format expression changes ownership of comments and continuations",
+    source: "{'':f'{a #c\n}'}",
+    edits: [
+      { byte: 12, deleteBytes: 0, insert: "+b" },
+      { byte: 7, deleteBytes: 1, insert: "" },
+      { byte: 7, deleteBytes: 0, insert: "a" },
+      { byte: 9, deleteBytes: 2, insert: "\\" },
+      { byte: 11, deleteBytes: 2, insert: "" },
+      { byte: 11, deleteBytes: 0, insert: "!r" },
     ],
   },
   {
@@ -355,6 +380,30 @@ const histories = [
       { byte: 2, deleteBytes: 1, insert: "#" },
       { byte: 2, deleteBytes: 1, insert: "@" },
       { byte: 2, deleteBytes: 1, insert: "" },
+    ],
+  },
+  {
+    name: "a signed EOF prefix switches between a boolean operand and an extra root string",
+    source: "+T",
+    edits: [
+      { byte: 2, deleteBytes: 0, insert: "rue" },
+      { byte: 3, deleteBytes: 2, insert: "" },
+      { byte: 3, deleteBytes: 0, insert: "''" },
+      { byte: 3, deleteBytes: 2, insert: "" },
+      { byte: 1, deleteBytes: 0, insert: "\n" },
+      { byte: 1, deleteBytes: 1, insert: "" },
+    ],
+  },
+  {
+    name: "an adjacent EOF prefix becomes a boolean or a confirmed mixed literal",
+    source: "['a'T",
+    edits: [
+      { byte: 5, deleteBytes: 0, insert: "rue" },
+      { byte: 5, deleteBytes: 3, insert: "" },
+      { byte: 4, deleteBytes: 1, insert: "t" },
+      { byte: 4, deleteBytes: 1, insert: "F" },
+      { byte: 1, deleteBytes: 0, insert: "b" },
+      { byte: 6, deleteBytes: 0, insert: "alse" },
     ],
   },
   {
@@ -569,6 +618,27 @@ const histories = [
     ],
   },
   {
+    name: "a value inserted before, then between consecutive comments",
+    source: "{'k':[\n# a\n# b\n# c\n# d\n]}",
+    edits: [
+      { byte: 6, deleteBytes: 0, insert: "1" },
+      { byte: 16, deleteBytes: 0, insert: ", 2 " },
+      { byte: 16, deleteBytes: 4, insert: "" },
+      { byte: 15, deleteBytes: 1, insert: "" },
+      { byte: 15, deleteBytes: 0, insert: "\n" },
+      { byte: 6, deleteBytes: 1, insert: "" },
+    ],
+  },
+  {
+    name: "a root continuation between comments gains and loses invalid indentation",
+    source: "\n# a\n  \\\n# b\n# c\n",
+    edits: [
+      { byte: 9, deleteBytes: 0, insert: "{} " },
+      { byte: 9, deleteBytes: 3, insert: "" },
+      { byte: 0, deleteBytes: 0, insert: "{}" },
+    ],
+  },
+  {
     name: "comment boundaries, line continuation and multibyte replacement",
     source: "{'k': '日', # tail\n'b': 2}",
     edits: [
@@ -668,6 +738,49 @@ for (const history of histories) {
     }
   });
 }
+
+test("adding and removing a low surrogate changes the preceding word or integer boundary", () => {
+  const parser = new Parser();
+  parser.setLanguage(language);
+  const options = { bufferSize: 2 };
+  for (const [prefix, paired] of [
+    ["True", "invalid_value"],
+    ["1", "invalid_integer"],
+  ]) {
+    const start = `{'k':${prefix}\ud83d`;
+    const index = start.length;
+    const at = (column) => ({ row: 0, column });
+    let tree = parser.parse(`${start}}`, null, options);
+    for (const low of ["\ude00", ""]) {
+      const source = `${start}${low}}`;
+      const oldEndIndex = index + (low ? 0 : 1);
+      const newEndIndex = index + low.length;
+      tree.edit({
+        startIndex: index,
+        oldEndIndex,
+        newEndIndex,
+        startPosition: at(index),
+        oldEndPosition: at(oldEndIndex),
+        newEndPosition: at(newEndIndex),
+      });
+      tree = parser.parse(source, tree, options);
+      const root = tree.rootNode;
+      assert.equal(root.toString(), parser.parse(source).rootNode.toString());
+      assert.deepEqual(
+        root
+          .descendantsOfType("syntax_issue")
+          .map((node) => [
+            node.firstNamedChild?.firstNamedChild?.type,
+            node.startIndex,
+            node.endIndex,
+          ]),
+        low
+          ? [[paired, 5, newEndIndex]]
+          : [["invalid_encoding", index - 1, index]],
+      );
+    }
+  }
+});
 
 test("fixed insertion and removal histories across every token boundary match fresh CST", () => {
   const source = "{'k': [r'a', -2, {'b': '''c'''}]}";

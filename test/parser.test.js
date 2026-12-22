@@ -106,8 +106,9 @@ test("regex faults have local reasons and preserve the following include pair", 
     ["a(b", "missing_regex_group_close"],
     ["a)", "unexpected_regex_close"],
     ["a**", "invalid_regex_quantifier"],
-    ["a{4,2}", "invalid_regex_quantifier"],
-    ["[z-a]", "invalid_regex_range"],
+    ["{4,2}", "invalid_regex_quantifier"],
+    ["a{1}{4294967295}", "invalid_regex_quantifier"],
+    [String.raw`[\d-z]`, "invalid_regex_range"],
     [String.raw`[a-\d]`, "invalid_regex_range"],
     [String.raw`[z-\q]`, "invalid_regex_escape"],
     [String.raw`\q`, "invalid_regex_escape"],
@@ -118,6 +119,10 @@ test("regex faults have local reasons and preserve the following include pair", 
     ["(?(1)a|b|c)", "extra_regex_branch"],
     ["a(?i)", "invalid_regex_group"],
     ["(?q:a)", "invalid_regex_group"],
+    ["(?i-:a)", "invalid_regex_group"],
+    ["(?-a:b)", "invalid_regex_group"],
+    ["(?i-L:b)", "invalid_regex_group"],
+    ["(?a-u:b)", "invalid_regex_group"],
     ["(?P<name)", "invalid_regex_group"],
     ["(?()a|b)", "invalid_regex_group"],
     [String.raw`(?\)a)`, "invalid_regex_group"],
@@ -146,39 +151,61 @@ test("regex faults have local reasons and preserve the following include pair", 
   }
 });
 
-test("regex counts and explicit bounds accept 4294967294 and reject larger values", () => {
-  const maxCount = 4_294_967_294;
-  const prefix = "{'sources/': [['exclude', r'a";
+test("quantifiers retain written counts regardless of magnitude or bound order", () => {
   const cases = [
-    [maxCount - 1, true],
-    [maxCount, true],
-    [maxCount + 1, false],
-    [maxCount + 2, false],
-  ].flatMap(([count, valid]) =>
-    [`{${count}}`, `{${count},}`, `{,${count}}`, `{1,${count}}?`].map(
-      (quantifier) => ({ quantifier, valid }),
-    ),
+    ["{4294967294}", [["count", "4294967294"]]],
+    ["{4294967295}", [["count", "4294967295"]]],
+    ["{4294967296,}", [["minimum", "4294967296"]]],
+    ["{,4294967295}", [["maximum", "4294967295"]]],
+    [
+      "{2,1}",
+      [
+        ["minimum", "2"],
+        ["maximum", "1"],
+      ],
+    ],
+    [
+      "{0004,02}?",
+      [
+        ["minimum", "0004"],
+        ["maximum", "02"],
+      ],
+    ],
+    [
+      "{18446744073709551616,1}+",
+      [
+        ["minimum", "18446744073709551616"],
+        ["maximum", "1"],
+      ],
+    ],
+  ];
+  const sources = cases.map(
+    ([quantifier]) => `{'sources/': [['exclude', r'a${quantifier}']]}`,
   );
-  const sources = cases.map(({ quantifier }) => `${prefix}${quantifier}']]}`);
   for (const [i, tree] of parseMany(sources).entries()) {
-    const { quantifier, valid } = cases[i];
-    const start = [0, prefix.length];
-    const end = [0, prefix.length + quantifier.length];
-    assert.equal(tree.hasError, false, sources[i]);
-    assert.deepEqual(
-      [...walk(tree)]
-        .filter((node) => node.type === "quantifier")
-        .map((node) => [node.start, node.end]),
-      valid ? [[start, end]] : [],
-      sources[i],
+    const source = sources[i];
+    const [spelling, counts] = cases[i];
+    assert.equal(tree.hasError, false, source);
+    assert.deepEqual(issues(tree), [], source);
+    const quantifier = [...walk(tree)].find(
+      (node) => node.type === "quantifier",
     );
-    const overflow = {
-      outcome: "invalid_syntax",
-      reason: "invalid_regex_quantifier",
-      start,
-      end,
-    };
-    assert.deepEqual(issues(tree), valid ? [] : [overflow], sources[i]);
+    assert.ok(quantifier, source);
+    assert.equal(
+      source.slice(quantifier.start[1], quantifier.end[1]),
+      spelling,
+      source,
+    );
+    assert.deepEqual(
+      quantifier.children
+        .filter((child) => child.type === "decimal_digits")
+        .map((child) => [
+          child.field,
+          source.slice(child.start[1], child.end[1]),
+        ]),
+      counts,
+      source,
+    );
   }
 });
 
@@ -242,10 +269,11 @@ test("only repairable regex headers, escapes and ranges are incomplete at EOF", 
     [String.raw`(?P<\51`, group, "0>.)"],
     [String.raw`(?i\5`, group, "1"],
     [String.raw`(?-\15`, group, "1:a)"],
-    [String.raw`(?u\14`, group, null],
+    [String.raw`(?u\14`, group, "1)"],
+    [String.raw`(?\11`, group, "4)"],
     ["(?ims-", group, "x:a)"],
-    ["(?imsx-", group, null],
-    [String.raw`(?imsx-\1`, group, null],
+    ["(?imsx-", group, "x:a)"],
+    [String.raw`(?imsx-\1`, group, "51:a)"],
     [String.raw`\\x\6`, regexEscape, "0a"],
     [String.raw`\\x\01`, regexEscape, null],
     [String.raw`\\U\7`, regexEscape, null],
@@ -254,12 +282,7 @@ test("only repairable regex headers, escapes and ranges are incomplete at EOF", 
     [String.raw`[\\40\60`, regexEscape, "0]"],
     [String.raw`\\40\60`, regexEscape, "0"],
     [String.raw`[\d-\13`, range, "5"],
-    [String.raw`[a-\\\60`, range, "0]"],
-    [String.raw`[a-\\\06`, range, String.raw`3\67\67]`],
-    [String.raw`[a-\\\17`, range, "0ff]"],
-    [String.raw`[a-\\\14`, range, null],
-    [String.raw`[a-\\1\6`, range, String.raw`7\67]`],
-    [String.raw`[a-\\0\6`, range, null],
+    [String.raw`[\d-\14`, range, null],
   ];
   const prefix = "{'sources/': [['include', '";
   const sources = cases.map(([body]) => prefix + body);
@@ -286,30 +309,55 @@ test("only repairable regex headers, escapes and ranges are incomplete at EOF", 
   }
 });
 
-test("a reversed regex range at EOF respects the remaining octal digits and their upper bound", () => {
+test("class ranges keep reversed endpoints and diagnose only missing delimiters at EOF", () => {
   const cases = [
-    [String.raw`r'[0-\1`, "incomplete_syntax"],
-    [String.raw`r'[a-\17`, "incomplete_syntax"],
-    [String.raw`'[0-\1`, "incomplete_syntax"],
-    [String.raw`'[0-\\7`, "incomplete_syntax"],
-    [String.raw`r'[0-\4`, "invalid_syntax"],
-    [String.raw`r'[0-\1a`, "invalid_syntax"],
-    [String.raw`r'[0-\x01`, "invalid_syntax"],
-    [String.raw`'[a-\\0\1`, "invalid_syntax"],
-    [String.raw`'[\\xff-\\17\67`, "invalid_syntax"],
-    ["r'[b-a", "invalid_syntax"],
-    [String.raw`r'[0-\1'`, "invalid_syntax"],
+    ["r'[z-a]'", "z", "a", null],
+    [String.raw`r'[\xff-\x01]'`, String.raw`\xff`, String.raw`\x01`, null],
+    [String.raw`r'[0-\1`, "0", String.raw`\1`, "incomplete_syntax"],
+    [String.raw`r'[a-\17`, "a", String.raw`\17`, "incomplete_syntax"],
+    [String.raw`'[0-\1`, "0", String.raw`\1`, "incomplete_syntax"],
+    [String.raw`'[0-\\7`, "0", String.raw`\\7`, "incomplete_syntax"],
+    [String.raw`r'[0-\4`, "0", String.raw`\4`, "incomplete_syntax"],
+    [String.raw`r'[0-\1a`, "0", String.raw`\1`, "incomplete_syntax"],
+    [String.raw`r'[0-\x01`, "0", String.raw`\x01`, "incomplete_syntax"],
+    [String.raw`'[a-\\0\1`, "a", String.raw`\\0`, "incomplete_syntax"],
+    [
+      String.raw`'[\\xff-\\17\67`,
+      String.raw`\\xff`,
+      String.raw`\\17\67`,
+      "incomplete_syntax",
+    ],
+    ["r'[b-a", "b", "a", "incomplete_syntax"],
+    [String.raw`r'[0-\1'`, "0", String.raw`\1`, "invalid_syntax"],
   ];
   const sources = cases.map(
-    ([literal]) => `{'sources/': [['include', ${literal}`,
+    ([literal, , , outcome]) =>
+      `{'sources/': [['include', ${literal}${outcome === "incomplete_syntax" ? "" : "]]}"}`,
   );
   for (const [i, tree] of parseMany(sources).entries()) {
+    const source = sources[i];
+    const [, start, end, outcome] = cases[i];
+    assert.equal(tree.hasError, false, source);
+    const pattern = [...walk(tree)].find((node) => node.type === "pattern");
+    assert.ok(pattern, source);
+    const range = [...walk(pattern)].find(
+      (node) => node.type === "class_range",
+    );
+    assert.ok(range, source);
     assert.deepEqual(
-      issues(tree)
-        .filter(({ reason }) => reason === "invalid_regex_range")
-        .map(({ outcome }) => outcome),
-      [cases[i][1]],
-      sources[i],
+      range.children
+        .filter((node) => node.named)
+        .map((node) => [node.field, source.slice(node.start[1], node.end[1])]),
+      [
+        ["start", start],
+        ["end", end],
+      ],
+      source,
+    );
+    assert.deepEqual(
+      issues(pattern).map((issue) => [issue.outcome, issue.reason]),
+      outcome ? [[outcome, "missing_regex_class_close"]] : [],
+      source,
     );
   }
 });
@@ -1084,6 +1132,61 @@ test("an adjacent raw bytes prefix at EOF has its own missing opening quote", ()
       end: [0, 12],
     },
   ]);
+});
+
+test("EOF prefix issues are incomplete only when a boolean completion removes them", () => {
+  const mixed = "mixed_string_literal";
+  const extra = "extra_root_value";
+  const incomplete = "incomplete_syntax";
+  const invalid = "invalid_syntax";
+  const cases = [
+    ["['a'", "T", "rue", mixed, incomplete],
+    ["{b'a' ", "Tr", "ue", mixed, incomplete],
+    ["t'a'", "F", "alse", mixed, incomplete],
+    ["'a'", "t", "''", mixed, invalid],
+    ["'a'", "TR", "''", mixed, invalid],
+    ["b'a'", "f", "''", mixed, invalid],
+    ["+", "T", "rue", extra, incomplete],
+    ["(- ", "Tr", "ue", extra, incomplete],
+    ["1+-\\\n", "F", "alse", extra, incomplete],
+    ["+\0", "T", "rue", extra, incomplete],
+    ["+\n", "T", "rue", extra, invalid],
+    ["{}", "F", "alse", extra, invalid],
+    ["+", "t", "''", extra, invalid],
+  ];
+  const sources = cases.map(([before, word]) => before + word);
+  const completions = sources.map((source, i) => source + cases[i][2]);
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const [before, word, , reason, outcome] = cases[i];
+    const lines = before.split("\n");
+    const row = lines.length - 1;
+    const column = lines[row].length;
+    const end = [row, column + word.length];
+    assert.equal(tree.hasError, false, sources[i]);
+    assert.deepEqual(
+      issues(tree)
+        .filter((item) =>
+          [mixed, extra, "missing_string_open"].includes(item.reason),
+        )
+        .map((item) => [item.reason, item.outcome, item.start, item.end]),
+      [
+        [reason, outcome, [row, column], end],
+        ["missing_string_open", incomplete, end, end],
+      ],
+      sources[i],
+    );
+  }
+  for (const [i, tree] of parseMany(completions).entries()) {
+    const [, , , reason, outcome] = cases[i];
+    assert.equal(tree.hasError, false, completions[i]);
+    assert.deepEqual(
+      issues(tree)
+        .filter((item) => item.reason === reason)
+        .map((item) => item.outcome),
+      outcome === incomplete ? [] : [invalid],
+      completions[i],
+    );
+  }
 });
 
 test("unsupported prefix bodies retain decoding failures without derived escape issues", () => {
@@ -2306,8 +2409,49 @@ test("format fields separate Python source from literal GYP expansions and escap
   }
 });
 
-test("a debug sign ends the expression only before layout and a conversion, spec or close", () => {
+test("format expressions keep internal layout and leave surrounding comments and continuations to the field", () => {
   const cases = [
+    {
+      field: "{ #before\n a #after\n }",
+      parts: [
+        ["comment", "#before"],
+        ["format_expression", "a"],
+        ["comment", "#after"],
+      ],
+    },
+    {
+      field: "{\\\r\n a \\\r\n!r}",
+      parts: [
+        ["line_continuation", "\\\r\n"],
+        ["format_expression", "a"],
+        ["line_continuation", "\\\r\n"],
+        ["!", "!"],
+        ["conversion_name", "r"],
+      ],
+    },
+    {
+      field: "{a # } = ! :\r\\\r=}",
+      parts: [
+        ["format_expression", "a"],
+        ["comment", "# } = ! :"],
+        ["line_continuation", "\\\r"],
+        ["=", "="],
+      ],
+    },
+    {
+      field: "{a #inner\n + b \\\n + c #outer\n:>8}",
+      parts: [
+        ["format_expression", "a #inner\n + b \\\n + c"],
+        ["comment", "#outer"],
+        ["format_spec", ":>8"],
+      ],
+    },
+    {
+      field: "{(a #inside\n)}",
+      parts: [["format_expression", "(a #inside\n)"]],
+    },
+    { field: '{"#text"}', parts: [["format_expression", '"#text"']] },
+    { field: "{\\x}", parts: [["format_expression", "\\x"]] },
     { field: "{a=!=1}", parts: [["format_expression", "a=!=1"]] },
     { field: "{a=!=}", parts: [["format_expression", "a=!="]] },
     { field: "{a=#c\n b}", parts: [["format_expression", "a=#c\n b"]] },
@@ -2360,6 +2504,11 @@ test("a debug sign ends the expression only before layout and a conversion, spec
     const field = [...walk(tree)].find((node) => node.type === "format_field");
     assert.equal(tree.hasError, false, sources[i]);
     assert.deepEqual(issues(tree), [], sources[i]);
+    assert.equal(
+      field.children.find((node) => node.field === "value")?.type,
+      "format_expression",
+      sources[i],
+    );
     assert.deepEqual(
       field.children
         .slice(1, -1)

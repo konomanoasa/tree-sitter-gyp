@@ -181,6 +181,23 @@ function assertCommand(arguments_) {
 
 const finalCaptureCases = [
   {
+    name: "template fields highlight comments and continuations only outside the expression",
+    source: "{'':t'{#p\na #i\n + b \\\n#t\n}'}",
+    captures: [
+      [0, 1, "punctuation.bracket"],
+      [1, 4, "punctuation.delimiter"],
+      [4, 5, "string"],
+      [5, 6, "punctuation.delimiter"],
+      [6, 7, "punctuation.special"],
+      [7, 9, "comment"],
+      [20, 21, "punctuation.special"],
+      [22, 24, "comment"],
+      [25, 26, "punctuation.special"],
+      [26, 27, "punctuation.delimiter"],
+      [27, 28, "punctuation.bracket"],
+    ],
+  },
+  {
     name: "format fields distinguish markers, conversion and format text",
     source: "{'':f'{2!s:>8}'}",
     captures: [
@@ -356,6 +373,22 @@ const finalCaptureCases = [
       [1, 3, "punctuation.delimiter"],
       [3, 4, "punctuation.delimiter"],
       [5, 6, "punctuation.delimiter"],
+    ],
+  },
+  {
+    name: "named Unicode escape highlights the name and introducer separately from the braces",
+    source: String.raw`{'': '\N{SPACE}'}`,
+    captures: [
+      [0, 1, "punctuation.bracket"],
+      [1, 3, "punctuation.delimiter"],
+      [3, 4, "punctuation.delimiter"],
+      [5, 6, "punctuation.delimiter"],
+      [6, 8, "string.escape"],
+      [8, 9, "punctuation.bracket"],
+      [9, 14, "string.escape"],
+      [14, 15, "punctuation.bracket"],
+      [15, 16, "punctuation.delimiter"],
+      [16, 17, "punctuation.bracket"],
     ],
   },
   {

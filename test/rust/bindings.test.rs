@@ -60,6 +60,7 @@ fn resumed_parses_keep_the_fields_of_repeated_parts() {
   for (head, part, tail) in [
     ("{'a': 1", "_1", "}"),
     ("{'a': [1", ", 1", "]}"),
+    ("{'a': [1,\n", "# c\n", "2]}"),
     ("{'a': 1", ", 'a': 1", "}"),
     ("{'a': f'{1", "\u{0}1", "}'}"),
     ("{'sources/': [['include', r'[a", "\\q-a", "]']]}"),

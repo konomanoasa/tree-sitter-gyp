@@ -257,6 +257,17 @@ static void invalid_encoding_does_not_consume_escape_or_quote(void) {
   tree_sitter_gyp_external_scanner_destroy(scanner);
 }
 
+static void split_pairs_preserve_lookahead_and_word_boundaries(void) {
+  const int32_t text[] = {':', 'r', 0xd83d, 0xde00, 0xd83d, 0xd83d, 0xde00};
+  Input source = input(text, sizeof(text) / sizeof(text[0]));
+  Scanner scanner = {0};
+  take(&scanner, &source, COLON, 1);
+  assert(scanner.next == NEXT_SIGNED_PART);
+  take(&scanner, &source, INVALID_VALUE, 4);
+  take(&scanner, &source, INVALID_ENCODING, 5);
+  take(&scanner, &source, INVALID_VALUE, 7);
+}
+
 static void comment_ends_before_crlf_and_releases_state(void) {
   const int32_t text[] = {'#', 'a', '\r', '\n'};
   Input source = input(text, sizeof(text) / sizeof(text[0]));
@@ -320,7 +331,6 @@ static void failed_allocations_yield_no_token_and_leave_no_memory(void) {
   int32_t text[sizeof(field) - 1];
   const size_t length = sizeof(text) / sizeof(*text);
   for (size_t i = 0; i < length; i++) text[i] = field[i];
-  // Scanner, initial field stack, stack growth.
   enum { ALLOCATIONS = 3 };
   for (size_t available = 0; available <= ALLOCATIONS; available++) {
     allocations_left = available;
@@ -430,12 +440,13 @@ static void adjacent_continuations_bound_repeated_lookahead(void) {
   assert(scanned <= 4 * COUNT);
 }
 
-static void regex_range_order_and_host_extent_survive_serialization(void) {
+static void
+regex_range_endpoint_kind_and_host_extent_survive_serialization(void) {
   const int32_t text[] = {'-', '\\', 'x', '6', '1', ']', '\''};
   Input source = input(text, sizeof(text) / sizeof(*text));
   Scanner scanner = {
     .in_pattern = true,
-    .pattern = {.remaining = 6, .class_value = 'z'},
+    .pattern = {.remaining = 6, .class_member = CHARACTER_CLASS_ESCAPE},
     .literal = {.quote = '\''}
   };
   char saved[TREE_SITTER_SERIALIZATION_BUFFER_SIZE];
@@ -471,6 +482,7 @@ int main(void) {
   triple_quoted_state_survives_newlines();
   incomplete_escape_and_zero_width_close_clear_state();
   invalid_encoding_does_not_consume_escape_or_quote();
+  split_pairs_preserve_lookahead_and_word_boundaries();
   comment_ends_before_crlf_and_releases_state();
   nul_is_distinct_from_eof();
   line_continuation_recovery_keeps_the_following_token();
@@ -479,7 +491,7 @@ int main(void) {
   unmatched_expansions_bound_repeated_lookahead();
   nested_commands_share_lookahead_to_the_first_close_or_lf();
   adjacent_continuations_bound_repeated_lookahead();
-  regex_range_order_and_host_extent_survive_serialization();
-  puts("18 scanner tests passed");
+  regex_range_endpoint_kind_and_host_extent_survive_serialization();
+  puts("19 scanner tests passed");
   return 0;
 }

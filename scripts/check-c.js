@@ -16,7 +16,15 @@ import { packageName, root, tokenName } from "./tree-sitter.js";
 const commandTimeoutMs = 60_000;
 const diagnosticTimeoutMs = 180_000;
 const commandOutputLimitBytes = 64 * 1024 * 1024;
-const sources = ["src/scanner.c", "test/scanner.test.c"];
+const binding = "test/c/bindings.test.c";
+const sources = [
+  "bindings/c/tree_sitter/tree-sitter-gyp.h",
+  "bindings/go/scanner.c",
+  "bindings/swift/gyp.h",
+  "src/scanner.c",
+  binding,
+  "test/scanner.test.c",
+];
 const warnings = ["-Wall", "-Wextra", "-Werror", "-pedantic"];
 
 function run(command, args, options = {}) {
@@ -176,8 +184,24 @@ function main(args) {
   }
   if (!testing) {
     for (const source of sources) {
-      run(clang, ["-std=c17", ...warnings, "-Isrc", "-fsyntax-only", source]);
+      const env = { ...process.env };
+      if (source === binding) {
+        const include = run(
+          "pkg-config",
+          ["--variable=includedir", "tree-sitter"],
+          {
+            stdio: "pipe",
+          },
+        ).stdout.trim();
+        env.CPATH = [join(root, "bindings/c"), include, env.CPATH]
+          .filter(Boolean)
+          .join(delimiter);
+      }
+      run(clang, ["-std=c17", ...warnings, "-Isrc", "-fsyntax-only", source], {
+        env,
+      });
       run(clangd, ["--log=error", "--tweaks=", `--check=${source}`], {
+        env,
         timeout: diagnosticTimeoutMs,
       });
     }

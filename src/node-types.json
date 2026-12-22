@@ -1180,20 +1180,10 @@
       },
       "enable": {
         "multiple": false,
-        "required": false,
+        "required": true,
         "types": [
           {
             "type": "flag_set",
-            "named": true
-          }
-        ]
-      },
-      "issue": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "syntax_issue",
             "named": true
           }
         ]
@@ -1234,6 +1224,10 @@
       "multiple": false,
       "required": true,
       "types": [
+        {
+          "type": "extra_root_value",
+          "named": true
+        },
         {
           "type": "invalid_escape",
           "named": true
@@ -1324,6 +1318,10 @@
         },
         {
           "type": "missing_value",
+          "named": true
+        },
+        {
+          "type": "mixed_string_literal",
           "named": true
         },
         {
