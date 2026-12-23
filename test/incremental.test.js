@@ -7,6 +7,16 @@ import { parse, parseMany } from "./support/parser.js";
 const nestedFilters = "{'sources/': [['exclude', r'['], ".repeat(12);
 const histories = [
   {
+    name: "a grouped key changes type and loses its closing parenthesis beside a grouped value",
+    source: "{('a'+'b'):('x'+'y'), 'tail':0}",
+    edits: [
+      { byte: 2, deleteBytes: 3, insert: "123" },
+      { byte: 9, deleteBytes: 1, insert: "" },
+      { byte: 9, deleteBytes: 0, insert: ")" },
+      { byte: 2, deleteBytes: 3, insert: "'a'" },
+    ],
+  },
+  {
     name: "a deeply nested filter list closes, becomes an addition and reopens",
     source: nestedFilters,
     edits: [
@@ -50,6 +60,17 @@ const histories = [
       { byte: 36, deleteBytes: 0, insert: "]" },
       { byte: 26, deleteBytes: 1, insert: "" },
       { byte: 26, deleteBytes: 0, insert: "r" },
+    ],
+  },
+  {
+    name: "a conditional switches verbose mode in one branch and reopens a character class in the other",
+    source: "{'sources/': [['include', r'(?x:(a)(?(1)(?-x: b)|[c]))']]}",
+    edits: [
+      { byte: 42, deleteBytes: 1, insert: "" },
+      { byte: 50, deleteBytes: 2, insert: "" },
+      { byte: 50, deleteBytes: 0, insert: "]" },
+      { byte: 51, deleteBytes: 0, insert: ")" },
+      { byte: 42, deleteBytes: 0, insert: "-" },
     ],
   },
   {

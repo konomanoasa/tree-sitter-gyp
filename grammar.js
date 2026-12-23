@@ -161,7 +161,12 @@ const patternTokens = ($) => [
 const punct = ($, c) => alias($[`_rx_${punctuation[c]}`], c);
 const open = ($, name) => field("opening", alias($[`_rx_open_${name}`], "("));
 const issue = ($, ...names) =>
-  field("issue", choice(...names.map((name) => $[`_issue_${name}`])));
+  field(
+    "issue",
+    choice(
+      ...names.map((name) => alias($[`_outcome_${name}`], $.syntax_issue)),
+    ),
+  );
 const absent = ($, name) => issue($, `missing_${name}`, `eof_${name}`);
 const violated = ($, name) => issue($, `invalid_${name}`, `incomplete_${name}`);
 const badCharacter = ($) => issue($, "invalid_character", "invalid_encoding");
@@ -169,8 +174,6 @@ const groupClose = ($) => field("closing", alias($._rx_close, ")"));
 const groupEnd = ($) => choice(groupClose($), absent($, "regex_group_close"));
 const mode = (name, verbose) => `${name}_${verbose ? "verbose" : "normal"}`;
 const named = ($, name, verbose) => alias($[mode(name, verbose)], $[name]);
-const groupBody = ($, verbose) =>
-  optional(field("body", named($, "alternation", verbose)));
 const header = ($, name, spec) => [
   open($, name),
   ...(spec.match(/\?P|<[=!]|./g) ?? []).map((c) => punct($, c)),
@@ -261,29 +264,33 @@ function patternMode(verbose) {
         named($, "extension_group", verbose),
         named($, "scoped_flags_group", verbose),
       ),
+    [local("_group_tail")]: ($) =>
+      seq(
+        optional(field("body", named($, "alternation", verbose))),
+        groupEnd($),
+      ),
     ...Object.fromEntries(
       Object.entries(groups).map(([name, spec]) => [
         local(name),
-        ($) =>
-          seq(...header($, name, spec), groupBody($, verbose), groupEnd($)),
+        ($) => seq(...header($, name, spec), $[local("_group_tail")]),
       ]),
     ),
     [local("extension_group")]: ($) =>
       seq(
         open($, "extension"),
         violated($, "regex_group"),
-        groupBody($, verbose),
-        groupEnd($),
+        $[local("_group_tail")],
       ),
     [local("named_capturing_group")]: ($) =>
       seq(
         ...header($, "named", "?P<"),
         field("name", alias($._rx_angle_name, $.group_name)),
         punct($, ">"),
-        groupBody($, verbose),
-        groupEnd($),
+        $[local("_group_tail")],
       ),
     [local("conditional_group")]: ($) =>
+      seq($[local("_conditional_group_body")], groupEnd($)),
+    [local("_conditional_group_body")]: ($) =>
       seq(
         ...header($, "conditional", "?("),
         field("condition", choice($.group_name, $.group_id)),
@@ -301,7 +308,6 @@ function patternMode(verbose) {
             ),
           ),
         ),
-        groupEnd($),
       ),
     [local("scoped_flags_group")]: ($) =>
       choice(
@@ -312,17 +318,8 @@ function patternMode(verbose) {
         ].map(([name, inner]) =>
           seq(
             ...header($, name, "?"),
-            choice(
-              field("enable", $.flag_set),
-              seq(
-                optional(field("enable", $.flag_set)),
-                alias($._rx_minus, "-"),
-                field("disable", $.flag_set),
-              ),
-            ),
-            punct($, ":"),
-            groupBody($, inner),
-            groupEnd($),
+            $._scoped_flags,
+            $[mode("_group_tail", inner)],
           ),
         ),
       ),
@@ -465,7 +462,6 @@ const structuralIssues = {
 
 function issueRulesFor(id, outcome, reason, source) {
   return [
-    [`_issue_${id}`, ($) => alias($[`_outcome_${id}`], $.syntax_issue)],
     [`_outcome_${id}`, ($) => alias($[`_reason_${id}`], $[outcome])],
     [`_reason_${id}`, ($) => alias(source($), $[reason])],
   ];
@@ -522,10 +518,9 @@ const unaryRule = ($, ...groups) =>
     repeat(badCharacter($)),
     choice(field("operand", $.boolean), ...groups, invalidValue($)),
   );
-const additionRule = ($, left, right) => {
+const additionTail = ($, right) => {
   const operand = choice(field("right", right), invalidValue($));
   return seq(
-    left,
     field("operator", alias($._add, "+")),
     choice(
       operand,
@@ -563,7 +558,10 @@ const groupRule = ($, content, context) =>
     field("opening", "("),
     repeat(groupJunk($, context)),
     content,
-    choice(closing($, "parenthesis", context), $[`_group_recovery_${context}`]),
+    choice(
+      field("closing", delimiters.parenthesis),
+      $[`_group_recovery_${context}`],
+    ),
   );
 const containerRules = {};
 for (const context of contexts) {
@@ -581,7 +579,8 @@ for (const context of contexts) {
     );
   containerRules[expression] = ($) => choice($[atom], addition($, context));
   containerRules[`addition_${context}`] = ($) =>
-    additionRule($, value($, "left", context), $[atom]);
+    seq(value($, "left", context), $[`_addition_tail_${context}`]);
+  containerRules[`_addition_tail_${context}`] = ($) => additionTail($, $[atom]);
   containerRules[`unary_${context}`] = ($) =>
     unaryRule($, group($, context, "operand"));
   if (context.includes("parenthesis")) {
@@ -592,7 +591,10 @@ for (const context of contexts) {
         context,
       );
     containerRules[`_group_recovery_${context}`] = ($) =>
-      seq(repeat1(groupJunk($, context)), closing($, "parenthesis", context));
+      choice(
+        absent($, "parenthesis_close"),
+        seq(repeat1(groupJunk($, context)), closing($, "parenthesis", context)),
+      );
   }
 }
 for (const context of contextsFor("dictionary")) {
@@ -600,6 +602,11 @@ for (const context of contextsFor("dictionary")) {
     alias(
       $[`${type}_key_group_${nestedContext(context, "parenthesis")}`],
       $.parenthesized_expression,
+    );
+  containerRules[`_key_addition_tail_${context}`] = ($) =>
+    additionTail(
+      $,
+      choice($[`_string_key_atom_${context}`], $[`_other_key_atom_${context}`]),
     );
   for (const type of ["string", "other"]) {
     const key = `_${type}_key_${context}`;
@@ -627,14 +634,7 @@ for (const context of contextsFor("dictionary")) {
         alias($[`${type}_key_addition_${context}`], $.binary_expression),
       );
     containerRules[`${type}_key_addition_${context}`] = ($) =>
-      additionRule(
-        $,
-        typed($, "left"),
-        choice(
-          $[`_string_key_atom_${context}`],
-          $[`_other_key_atom_${context}`],
-        ),
-      );
+      seq(typed($, "left"), $[`_key_addition_tail_${context}`]);
     if (context.includes("parenthesis")) {
       containerRules[`${type}_key_group_${context}`] = ($) =>
         groupRule(
@@ -703,8 +703,7 @@ for (const context of contextsFor("dictionary")) {
     );
   };
   containerRules[`list_addition_${context}`] = ($) =>
-    additionRule(
-      $,
+    seq(
       field(
         "left",
         choice(
@@ -712,7 +711,7 @@ for (const context of contextsFor("dictionary")) {
           alias($[`list_addition_${context}`], $.binary_expression),
         ),
       ),
-      $[`_atom_${context}`],
+      $[`_addition_tail_${context}`],
     );
   containerRules[`_entry_value_${context}`] = ($) =>
     seq(
@@ -814,7 +813,7 @@ const expansionParenthesis = ($) =>
 
 const stringClose = ($) =>
   field("closing", alias($._string_end, $.string_delimiter));
-const stringEnd = ($) => choice(stringClose($), absent($, "string_close"));
+const stringEnd = ($) => choice(stringClose($), $._absent_string_close);
 
 function stringRule($, text) {
   const kinds = [text, "bytes", "template"];
@@ -845,7 +844,13 @@ function stringRule($, text) {
 }
 
 const prefixedLiteral = ($, prefix, body) =>
-  seq(field("prefix", prefix), choice(body, issue($, "eof_string_open")));
+  seq(
+    field("prefix", prefix),
+    choice(seq(body, stringEnd($)), issue($, "eof_string_open")),
+  );
+
+const textLiteral = ($, body) =>
+  choice(seq(body, stringEnd($)), prefixedLiteral($, $.string_prefix, body));
 
 function stringBody($, ...expansions) {
   return seq(
@@ -886,7 +891,6 @@ function stringBody($, ...expansions) {
         ),
       ),
     ),
-    stringEnd($),
   );
 }
 
@@ -1055,7 +1059,7 @@ export default grammar({
     key_string: ($) => stringRule($, "key"),
     untyped_literal: ($) =>
       choice(
-        seq(issue($, "invalid_prefix"), $._plain_body),
+        seq(issue($, "invalid_prefix"), $._plain_body, stringEnd($)),
         pendingLiteral($, $._pending_raw_prefix),
       ),
     pending_true_literal: ($) => pendingLiteral($, $._pending_true_prefix),
@@ -1063,10 +1067,8 @@ export default grammar({
     pending_operand_string: ($) => literal($, "pending_operand"),
     pending_operand_literal: ($) =>
       pendingLiteral($, $._pending_operand_prefix),
-    key_literal: ($) =>
-      choice($._plain_body, prefixedLiteral($, $.string_prefix, $._plain_body)),
-    value_literal: ($) =>
-      choice($._value_body, prefixedLiteral($, $.string_prefix, $._value_body)),
+    key_literal: ($) => textLiteral($, $._plain_body),
+    value_literal: ($) => textLiteral($, $._value_body),
     bytes_literal: ($) =>
       prefixedLiteral(
         $,
@@ -1079,6 +1081,7 @@ export default grammar({
         alias($._template_prefix, $.string_prefix),
         $._plain_body,
       ),
+    _absent_string_close: ($) => absent($, "string_close"),
     string_content: ($) => prec.right(repeat1($._string_content)),
     filters_key: ($) => prec.dynamic(1, literal($, "sources")),
     addition_key: ($) => literal($, "sources"),
@@ -1137,6 +1140,18 @@ export default grammar({
           repeat(choice(prologue($, true), alias($.global_on, $.global_flags))),
           optional(rootBody($, true)),
         ),
+      ),
+    _scoped_flags: ($) =>
+      seq(
+        choice(
+          field("enable", $.flag_set),
+          seq(
+            optional(field("enable", $.flag_set)),
+            alias($._rx_minus, "-"),
+            field("disable", $.flag_set),
+          ),
+        ),
+        punct($, ":"),
       ),
     global_keep: ($) => globalFlags($, "global_keep"),
     global_on: ($) => globalFlags($, "global_on"),
@@ -1213,11 +1228,15 @@ export default grammar({
           ),
         ),
       ),
-    character_class: ($) =>
+    _character_class_body: ($) =>
       seq(
         field("opening", alias($._rx_class_open, "[")),
         optional(alias($._rx_negation, "^")),
         repeat(choice(member($), $.class_range, $._bad_class_escape)),
+      ),
+    character_class: ($) =>
+      seq(
+        $._character_class_body,
         choice(
           field("closing", alias($._rx_class_close, "]")),
           absent($, "regex_class_close"),
@@ -1239,12 +1258,12 @@ export default grammar({
         field("name", $.group_name),
         groupClose($),
       ),
-    comment_group: ($) =>
+    comment_group: ($) => seq($._comment_group_body, groupEnd($)),
+    _comment_group_body: ($) =>
       seq(
         ...header($, "comment", "?#"),
         optional(alias($._rx_comment_text, $.comment_content)),
         optional(violated($, "regex_escape")),
-        groupEnd($),
       ),
     _plain_body: ($) => stringBody($),
     format_field: ($) =>
