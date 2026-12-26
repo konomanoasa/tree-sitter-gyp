@@ -249,6 +249,20 @@ const histories = [
     ],
   },
   {
+    name: "inner parentheses around a nested expansion change the text and close it belongs to",
+    source: "{'k':'<!(a(b<(c(d))e)f)'}",
+    edits: [
+      { byte: 10, deleteBytes: 1, insert: "" },
+      { byte: 10, deleteBytes: 0, insert: "((" },
+      { byte: 20, deleteBytes: 0, insert: ")" },
+      { byte: 16, deleteBytes: 1, insert: "" },
+      { byte: 16, deleteBytes: 0, insert: "((" },
+      { byte: 13, deleteBytes: 1, insert: "" },
+      { byte: 13, deleteBytes: 0, insert: "^" },
+      { byte: 7, deleteBytes: 1, insert: "" },
+    ],
+  },
+  {
     name: "a raw prefix or escape edit changes a multiline filter between regex and GYP",
     source: String.raw`{'sources/': [['include', '<(a\nb)']]}`,
     edits: [
@@ -824,5 +838,32 @@ test("fixed insertion and removal histories across every token boundary match fr
       original,
       `repair at ${index}`,
     );
+  }
+});
+
+test("a parse stopped at any step resumes with the tree of an uninterrupted parse", () => {
+  const parser = new Parser();
+  parser.setLanguage(language);
+  for (const source of [
+    "{'sources/': [['include', '[0-]']]}",
+    "+\0Tr",
+    "(+\0Tr",
+    "[+\0Tr",
+  ]) {
+    let stops = 0;
+    // The callback runs every 100 steps, and each leading newline takes one step.
+    for (let newlines = 0; newlines < 100; newlines += 1) {
+      const shifted = "\n".repeat(newlines) + source;
+      if (parser.parse(shifted, null, { progressCallback: () => true }))
+        continue;
+      stops += 1;
+      const resumed = parser.parse(shifted).rootNode.toString();
+      assert.equal(
+        resumed,
+        parser.parse(shifted).rootNode.toString(),
+        `${JSON.stringify(source)} after ${newlines} newlines`,
+      );
+    }
+    assert.ok(stops > 0, JSON.stringify(source));
   }
 });

@@ -32,7 +32,6 @@
   (escape_sequence
     !digits
     !name)
-  (raw_escape)
   (escape_fragment)
   (escaped_brace)
   (literal_escape)
@@ -84,7 +83,6 @@
 [
   "#"
   (comment_content)
-  (verbose_comment)
 ] @comment
 
 [

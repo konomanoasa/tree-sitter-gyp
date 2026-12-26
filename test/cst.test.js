@@ -116,6 +116,14 @@ test("literal text and expansion names span adjacent ordinary fragments", () => 
     "a<!(b^c>d)e": ["a", "<", "!", "(", "b^c>d", ")", "e"],
     "<( a b )": ["<", "(", " ", "a b", " ", ")"],
     "a^b\\n>c": ["a^b", "\\n", ">c"],
+    "<!((a)b(c))": ["<", "!", "(", "(a)b(c)", ")"],
+    "<(((a<(b)))c)": ["<", "(", "((a", "<", "(", "b", ")", "))c", ")"],
+    "<( (a<!((b)c))d )": [
+      ["<", "(", " ", "(a"],
+      ["<", "!", "(", "(b)c", ")"],
+      [")d", " ", ")"],
+    ].flat(),
+    "<!(a(b\\t)c)": ["<", "!", "(", "a(b", "\\t", ")c", ")"],
   });
   const prefix = "{'x':'";
   const sources = cases.map(([body]) => `${prefix}${body}'}`);
@@ -149,6 +157,9 @@ test("only expansions that run before sources filtering prevent a static pattern
     [String.raw`'\x3c(a\nb)'`, ["pattern"]],
     [String.raw`'\x3c(\na)'`, []],
     [String.raw`r'<(a\nb)'`, ["variable_expansion"]],
+    [String.raw`r'<(a\)'`, ["variable_expansion"]],
+    [String.raw`r'\<(a)'`, ["variable_expansion"]],
+    [String.raw`r'<(a\(b)'`, ["pattern"]],
     ["'''<(a\n<(b))'''", ["variable_expansion"]],
     ["'''<!(x()<(a\nb))'''", ["command_expansion"]],
   ];

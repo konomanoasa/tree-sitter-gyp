@@ -242,3 +242,61 @@ Layout and an invalid operand stay inside their repetition
                           (invalid_regex_escape)))
                       quantifier: (quantifier)))))
               closing: (string_delimiter))))))))
+
+==================
+Verbose comments own their marker apart from a nonempty text
+:cst
+==================
+{'sources/': [['include', r'''(?x)a #b (c
+#
+d''']]}
+---
+
+0:0  - 2:7    source_file
+0:0  - 2:7      body: dictionary
+0:0  - 0:1        "{"
+0:1  - 2:6        entry: entry
+0:1  - 0:11         key: string
+0:1  - 0:11           literal: string_literal
+0:1  - 0:2              opening: string_delimiter `'`
+0:2  - 0:10             content: string_content `sources/`
+0:10 - 0:11             closing: string_delimiter `'`
+0:11 - 0:12         ":"
+0:13 - 2:6          value: list
+0:13 - 0:14           "["
+0:14 - 2:5            element: list
+0:14 - 0:15             "["
+0:15 - 0:24             element: string
+0:15 - 0:24               literal: string_literal
+0:15 - 0:16                 opening: string_delimiter `'`
+0:16 - 0:23                 content: string_content `include`
+0:23 - 0:24                 closing: string_delimiter `'`
+0:24 - 0:25             ","
+0:26 - 2:4              element: string
+0:26 - 2:4                literal: string_literal
+0:26 - 0:27                 prefix: string_prefix `r`
+0:27 - 0:30                 opening: string_delimiter `'''`
+0:30 - 2:1                  content: pattern
+0:30 - 0:34                   global_flags
+0:30 - 0:31                     "("
+0:31 - 0:32                     "?"
+0:32 - 0:33                     enable: flag_set `x`
+0:33 - 0:34                     ")"
+0:34 - 2:1                    body: alternation
+0:34 - 2:1                      concatenation
+0:34 - 0:35                       literal_character `a`
+0:35 - 0:36                       verbose_whitespace ` `
+0:36 - 0:41                       verbose_comment
+0:36 - 0:37                         "#"
+0:37 - 0:41                         comment_content `b (c`
+0:41 - 1:0                        verbose_whitespace
+0:41 - 0:42                         `\n`
+1:0  - 1:1                        verbose_comment
+1:0  - 1:1                          "#"
+1:1  - 2:0                        verbose_whitespace
+1:1  - 1:2                          `\n`
+2:0  - 2:1                        literal_character `d`
+2:1  - 2:4                  closing: string_delimiter `'''`
+2:4  - 2:5              "]"
+2:5  - 2:6            "]"
+2:6  - 2:7        "}"

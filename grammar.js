@@ -20,7 +20,15 @@ const punctuation = {
   "<!": "negative_lookbehind",
   "#": "hash",
   "(": "paren",
-  ")": "header_close",
+  ")": "close",
+  "|": "bar",
+  "\\": "backslash",
+  "{": "brace_open",
+  "}": "brace_close",
+  "-": "minus",
+  ",": "comma",
+  "*": "star",
+  "+": "plus",
 };
 
 const specialGroups = [
@@ -114,7 +122,6 @@ const patternTokens = ($) => [
     "group_id",
     "flag_set",
     "verbose_whitespace",
-    "verbose_comment",
     "decimal_digits",
   ].map((name) => $[name]),
   ...[...Object.keys(groups), ...specialGroups].map(
@@ -125,7 +132,6 @@ const patternTokens = ($) => [
     "whole_escape",
     ...escapes,
     "numeric_backreference",
-    "backslash",
     "x",
     "u",
     "upper_u",
@@ -133,12 +139,7 @@ const patternTokens = ($) => [
     "hex_digits",
     "short_digits",
     "long_digits",
-    "name_open",
-    "name_close",
     "reference_digits",
-    "minus",
-    "bar",
-    "close",
     "class_open",
     "class_close",
     "negation",
@@ -146,15 +147,8 @@ const patternTokens = ($) => [
     "angle_name",
     "comment_text",
     "continuation",
-    "star",
-    "plus",
-    "optional",
     "exact",
     "interval",
-    "comma",
-    "brace_close",
-    "lazy",
-    "possessive",
   ].map((name) => $[`_rx_${name}`]),
 ];
 
@@ -170,7 +164,7 @@ const issue = ($, ...names) =>
 const absent = ($, name) => issue($, `missing_${name}`, `eof_${name}`);
 const violated = ($, name) => issue($, `invalid_${name}`, `incomplete_${name}`);
 const badCharacter = ($) => issue($, "invalid_character", "invalid_encoding");
-const groupClose = ($) => field("closing", alias($._rx_close, ")"));
+const groupClose = ($) => field("closing", punct($, ")"));
 const groupEnd = ($) => choice(groupClose($), absent($, "regex_group_close"));
 const mode = (name, verbose) => `${name}_${verbose ? "verbose" : "normal"}`;
 const named = ($, name, verbose) => alias($[mode(name, verbose)], $[name]);
@@ -180,7 +174,6 @@ const header = ($, name, spec) => [
 ];
 const globalFlags = ($, name) =>
   seq(...header($, name, "?"), field("enable", $.flag_set), groupClose($));
-const bar = ($) => alias($._rx_bar, "|");
 
 const layout = ($, verbose) =>
   verbose
@@ -200,7 +193,7 @@ const alternatives = ($, first, verbose) =>
     first,
     seq(
       optional(first),
-      repeat1(seq(bar($), optional(named($, "concatenation", verbose)))),
+      repeat1(seq(punct($, "|"), optional(named($, "concatenation", verbose)))),
     ),
   );
 const rootBody = ($, verbose) =>
@@ -298,7 +291,7 @@ function patternMode(verbose) {
         optional(field("yes_pattern", named($, "concatenation", verbose))),
         optional(
           seq(
-            bar($),
+            punct($, "|"),
             optional(field("no_pattern", named($, "concatenation", verbose))),
             repeat(
               seq(
@@ -553,15 +546,31 @@ const segment = ($, item, trailing, separator) =>
     choice(separator, absent($, "comma"), $._items_end),
   );
 const groupJunk = ($, context) => choice($._bad_source, ...stray($, context));
-const groupRule = ($, content, context) =>
+const groupRest = ($, context, content) =>
   seq(
-    field("opening", "("),
-    repeat(groupJunk($, context)),
     content,
     choice(
       field("closing", delimiters.parenthesis),
       $[`_group_recovery_${context}`],
     ),
+  );
+const groupRule = ($, context, rest, restAfterBad = rest) => {
+  const leading = stray($, context);
+  return seq(
+    field("opening", "("),
+    ...(leading.length ? [repeat(choice(...leading))] : []),
+    choice(
+      rest,
+      seq($._bad_source, repeat(groupJunk($, context)), restAfterBad),
+    ),
+  );
+};
+const valueGroupRule = ($, context, rest) =>
+  groupRule(
+    $,
+    context,
+    choice($[rest], $[`_group_empty_${context}`]),
+    choice($[rest], $[`_group_bad_${context}`]),
   );
 const containerRules = {};
 for (const context of contexts) {
@@ -584,12 +593,16 @@ for (const context of contexts) {
   containerRules[`unary_${context}`] = ($) =>
     unaryRule($, group($, context, "operand"));
   if (context.includes("parenthesis")) {
+    containerRules[`_group_rest_${context}`] = ($) =>
+      groupRest($, context, value($, "value", context));
+    containerRules[`_group_empty_${context}`] = ($) =>
+      groupRest($, context, absent($, "value"));
+    // Bad source stands for the value. The root reading of the same group takes
+    // the token for its missing dictionary.
+    containerRules[`_group_bad_${context}`] = ($) =>
+      seq(optional($._missing_value), closing($, "parenthesis", context));
     containerRules[`group_${context}`] = ($) =>
-      groupRule(
-        $,
-        choice(value($, "value", context), absent($, "value")),
-        context,
-      );
+      valueGroupRule($, context, `_group_rest_${context}`);
     containerRules[`_group_recovery_${context}`] = ($) =>
       choice(
         absent($, "parenthesis_close"),
@@ -636,14 +649,12 @@ for (const context of contextsFor("dictionary")) {
     containerRules[`${type}_key_addition_${context}`] = ($) =>
       seq(typed($, "left"), $[`_key_addition_tail_${context}`]);
     if (context.includes("parenthesis")) {
+      const rest = `_${type}_key_group_rest_${context}`;
+      containerRules[rest] = ($) => groupRest($, context, typed($, "value"));
       containerRules[`${type}_key_group_${context}`] = ($) =>
-        groupRule(
-          $,
-          type === "string"
-            ? choice(typed($, "value"), absent($, "value"))
-            : typed($, "value"),
-          context,
-        );
+        type === "string"
+          ? valueGroupRule($, context, rest)
+          : groupRule($, context, $[rest]);
     }
   }
   containerRules[`key_unary_${context}`] = ($) =>
@@ -810,6 +821,11 @@ const expansionParenthesis = ($) =>
     optional(field("list", alias($._list_marker, "@"))),
     field("opening", alias($._expansion_open, "(")),
   );
+const expansionClose = ($) => field("closing", alias($._expansion_close, ")"));
+const savedDepth = ($, body) =>
+  ["zero", "one"].map((digit) =>
+    seq($[`_save_${digit}`], optional(body), $[`_restore_${digit}`]),
+  );
 
 const stringClose = ($) =>
   field("closing", alias($._string_end, $.string_delimiter));
@@ -862,7 +878,7 @@ function stringBody($, ...expansions) {
           choice(
             $.string_content,
             $._escape,
-            $.raw_escape,
+            $.escaped_brace,
             $.escape_fragment,
             $.format_field,
             alias($.field_parts, $.format_field),
@@ -901,9 +917,10 @@ export default grammar({
     [$.filters_key, $.addition_key],
     [$._atom_parenthesis, $.body_non_dictionary_root_parenthesis],
     [$._atom_parenthesis, $._root_value_parenthesis],
-    [$._root_value_parenthesis, $.group_parenthesis],
+    [$._root_value_parenthesis, $._group_rest_parenthesis],
     [$._value_parenthesis, $.body_non_dictionary_root_parenthesis],
     [$._reason_missing_value, $.body_empty_root_group],
+    [$._group_bad_parenthesis, $.body_empty_root_group],
   ],
 
   extras: ($) => [
@@ -940,7 +957,7 @@ export default grammar({
     $._string_upper_u,
     $._string_named_escape,
     $._string_name_error,
-    $.raw_escape,
+    $.escaped_brace,
     $.escape_fragment,
     $._layout_gap,
     $._layout_run_end,
@@ -962,7 +979,6 @@ export default grammar({
     $.conversion_name,
     $._field_colon,
     $.format_text,
-    $._field_escaped_brace,
     $._invalid_format_field,
     $._incomplete_format_field,
     $._split_field,
@@ -990,8 +1006,10 @@ export default grammar({
     $._list_marker,
     $._expansion_open,
     $._expansion_close,
-    $._body_paren,
-    $._inner_close,
+    $._save_zero,
+    $._save_one,
+    $._restore_zero,
+    $._restore_one,
     $._name_text,
     $._leading_space,
     $._trailing_space,
@@ -1033,20 +1051,22 @@ export default grammar({
                 $,
                 "parenthesis",
                 context,
-                groupRule(
-                  $,
-                  choice(
-                    $._root_value_parenthesis,
-                    issue($, "eof_dictionary", "empty_root_group"),
-                  ),
-                  "parenthesis",
-                ),
+                groupRule($, "parenthesis", $._root_group_rest),
               ),
               $._root_group_end,
             ),
           ),
       ]),
     ),
+    _root_group_rest: ($) =>
+      groupRest(
+        $,
+        "parenthesis",
+        choice(
+          $._root_value_parenthesis,
+          issue($, "eof_dictionary", "empty_root_group"),
+        ),
+      ),
     _root_junk: ($) =>
       choice(
         violated($, "indentation"),
@@ -1147,7 +1167,7 @@ export default grammar({
           field("enable", $.flag_set),
           seq(
             optional(field("enable", $.flag_set)),
-            alias($._rx_minus, "-"),
+            punct($, "-"),
             field("disable", $.flag_set),
           ),
         ),
@@ -1158,15 +1178,11 @@ export default grammar({
     ...patternMode(false),
     ...patternMode(true),
     octal_escape: ($) =>
-      seq(
-        $._rx_octal_escape,
-        alias($._rx_backslash, "\\"),
-        field("digits", $.octal_digits),
-      ),
+      seq($._rx_octal_escape, punct($, "\\"), field("digits", $.octal_digits)),
     numeric_backreference: ($) =>
       seq(
         $._rx_numeric_backreference,
-        alias($._rx_backslash, "\\"),
+        punct($, "\\"),
         field("group", alias($._rx_reference_digits, $.group_id)),
       ),
     hex_escape: ($) =>
@@ -1193,40 +1209,31 @@ export default grammar({
       seq(
         $._rx_named_unicode_escape,
         alias($._rx_named, "\\N"),
-        field("opening", alias($._rx_name_open, "{")),
+        field("opening", punct($, "{")),
         field("name", $.unicode_character_name),
-        field("closing", alias($._rx_name_close, "}")),
+        field("closing", punct($, "}")),
       ),
     quantifier: ($) =>
       seq(
         choice(
           field(
             "operator",
-            choice(
-              alias($._rx_star, "*"),
-              alias($._rx_plus, "+"),
-              alias($._rx_optional, "?"),
-            ),
+            choice(punct($, "*"), punct($, "+"), punct($, "?")),
           ),
           seq(
             field("opening", alias($._rx_exact, "{")),
             field("count", $.decimal_digits),
-            field("closing", alias($._rx_brace_close, "}")),
+            field("closing", punct($, "}")),
           ),
           seq(
             field("opening", alias($._rx_interval, "{")),
             optional(field("minimum", $.decimal_digits)),
-            alias($._rx_comma, ","),
+            punct($, ","),
             optional(field("maximum", $.decimal_digits)),
-            field("closing", alias($._rx_brace_close, "}")),
+            field("closing", punct($, "}")),
           ),
         ),
-        optional(
-          field(
-            "modifier",
-            choice(alias($._rx_lazy, "?"), alias($._rx_possessive, "+")),
-          ),
-        ),
+        optional(field("modifier", choice(punct($, "?"), punct($, "+")))),
       ),
     _character_class_body: ($) =>
       seq(
@@ -1260,10 +1267,15 @@ export default grammar({
       ),
     comment_group: ($) => seq($._comment_group_body, groupEnd($)),
     _comment_group_body: ($) =>
-      seq(
-        ...header($, "comment", "?#"),
-        optional(alias($._rx_comment_text, $.comment_content)),
-        optional(violated($, "regex_escape")),
+      seq(...header($, "comment", "?#"), optional($._comment_body)),
+    verbose_comment: ($) => seq(punct($, "#"), optional($._comment_body)),
+    _comment_body: ($) =>
+      choice(
+        alias($._rx_comment_text, $.comment_content),
+        seq(
+          optional(alias($._rx_comment_text, $.comment_content)),
+          violated($, "regex_escape"),
+        ),
       ),
     _plain_body: ($) => stringBody($),
     format_field: ($) =>
@@ -1287,17 +1299,11 @@ export default grammar({
         optional(
           seq(
             $.format_field,
-            repeat(
-              choice(
-                $._format_part,
-                $.format_field,
-                alias($._field_escaped_brace, $.escaped_brace),
-              ),
-            ),
+            repeat(choice($._format_part, $.format_field, $.escaped_brace)),
           ),
         ),
       ),
-    _format_part: ($) => choice($.format_text, $._escape, $.raw_escape),
+    _format_part: ($) => choice($.format_text, $._escape),
     ...Object.fromEntries(
       ["", "invalid_", "incomplete_"].flatMap((prefix) => [
         [
@@ -1331,53 +1337,53 @@ export default grammar({
       seq(
         expansionPhase($),
         expansionParenthesis($),
-        optional(alias($._leading_space, $.string_content)),
-        optional(
-          seq(
-            field("name", $.variable_name),
-            optional(alias($._trailing_space, $.string_content)),
-          ),
-        ),
-        field("closing", alias($._expansion_close, ")")),
+        optional($._name_body),
+        expansionClose($),
       ),
-    variable_name: ($) => repeat1($._name_part),
-    _name_content: ($) => prec.right(repeat1($._name_text)),
-    _name_part: ($) =>
+    _name_body: ($) =>
       choice(
-        alias($._name_content, $.string_content),
-        $.raw_escape,
-        $._escape,
+        alias($._leading_space, $.string_content),
         seq(
-          alias($._body_paren, $.string_content),
-          repeat($._name_part),
-          alias($._inner_close, $.string_content),
+          optional(alias($._leading_space, $.string_content)),
+          field("name", $.variable_name),
+          optional(alias($._trailing_space, $.string_content)),
+        ),
+        ...savedDepth($, $._name_body),
+      ),
+    variable_name: ($) =>
+      repeat1(
+        choice(
+          alias($._name_content, $.string_content),
+          $._escape,
+          $.escaped_brace,
+          $.variable_expansion,
+          $.command_expansion,
         ),
       ),
+    _name_content: ($) => prec.right(repeat1($._name_text)),
     command_expansion: ($) =>
       seq(
         expansionPhase($),
         field("command", alias($._command_marker, "!")),
         expansionParenthesis($),
-        repeat($._command_part),
-        field("closing", alias($._expansion_close, ")")),
+        optional($._command_body),
+        expansionClose($),
       ),
-    _command_part: ($) =>
+    _command_body: ($) =>
       choice(
-        field(
-          "content",
-          choice(
-            $.string_content,
-            $.raw_escape,
-            $._escape,
-            $.variable_expansion,
-            $.command_expansion,
+        repeat1(
+          field(
+            "content",
+            choice(
+              $.string_content,
+              $._escape,
+              $.escaped_brace,
+              $.variable_expansion,
+              $.command_expansion,
+            ),
           ),
         ),
-        seq(
-          field("content", alias($._body_paren, $.string_content)),
-          repeat($._command_part),
-          field("content", alias($._inner_close, $.string_content)),
-        ),
+        ...savedDepth($, $._command_body),
       ),
     integer: ($) =>
       choice(

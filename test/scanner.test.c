@@ -109,7 +109,6 @@ static void raw_quote_protection_survives_serialization(void) {
   assert(scanner);
   take(scanner, &source, STRING_PREFIX, 1);
   take(scanner, &source, STRING_START, 2);
-  take(scanner, &source, RAW_ESCAPE, 4);
   take(scanner, &source, STRING_CONTENT, 5);
   take(scanner, &source, STRING_END, 6);
   char state[9];
@@ -122,17 +121,17 @@ static void string_prefix_modes_survive_serialization_and_reset(void) {
   const struct {
     const char *prefix;
     enum Token prefix_token;
-    enum Token escape_token;
+    enum Token body_token;
   } cases[] = {
-    {"br", BYTES_PREFIX, RAW_ESCAPE},
-    {"Rb", BYTES_PREFIX, RAW_ESCAPE},
-    {"Fr", STRING_PREFIX, RAW_ESCAPE},
-    {"rF", STRING_PREFIX, RAW_ESCAPE},
+    {"br", BYTES_PREFIX, STRING_CONTENT},
+    {"Rb", BYTES_PREFIX, STRING_CONTENT},
+    {"Fr", STRING_PREFIX, STRING_CONTENT},
+    {"rF", STRING_PREFIX, STRING_CONTENT},
     {"f", STRING_PREFIX, INVALID_ESCAPE},
     {"b", BYTES_PREFIX, INVALID_ESCAPE},
     {"T", TEMPLATE_PREFIX, INVALID_ESCAPE},
-    {"rT", TEMPLATE_PREFIX, RAW_ESCAPE},
-    {"Tr", TEMPLATE_PREFIX, RAW_ESCAPE},
+    {"rT", TEMPLATE_PREFIX, STRING_CONTENT},
+    {"Tr", TEMPLATE_PREFIX, STRING_CONTENT},
     {"rr", INVALID_PREFIX, STRING_CONTENT},
     {"ur", INVALID_PREFIX, STRING_CONTENT},
     {"brf", INVALID_PREFIX, STRING_CONTENT},
@@ -151,12 +150,7 @@ static void string_prefix_modes_survive_serialization_and_reset(void) {
     assert(scanner);
     take(scanner, &source, cases[i].prefix_token, prefix_length);
     take(scanner, &source, STRING_START, prefix_length + 1);
-    if (cases[i].escape_token == RAW_ESCAPE) {
-      take(scanner, &source, RAW_ESCAPE, prefix_length + 3);
-      take(scanner, &source, STRING_CONTENT, prefix_length + 4);
-    } else {
-      take(scanner, &source, cases[i].escape_token, prefix_length + 4);
-    }
+    take(scanner, &source, cases[i].body_token, prefix_length + 4);
     take(scanner, &source, STRING_END, prefix_length + 5);
     take(scanner, &source, STRING_START, prefix_length + 7);
     take(scanner, &source, INVALID_ESCAPE, prefix_length + 10);
@@ -413,6 +407,49 @@ static void nested_commands_share_lookahead_to_the_first_close_or_lf(void) {
   }
 }
 
+static void inner_parentheses_are_saved_and_restored_around_an_expansion(void) {
+  const char body[] = "((<(x)y))z)";
+  int32_t text[sizeof(body) - 1];
+  for (size_t i = 0; i < sizeof(body) - 1; i++) text[i] = body[i];
+  const struct {
+    enum Token expected;
+    enum Token alternative;
+    size_t end;
+    uint32_t open_parens;
+  } steps[] = {
+    {STRING_CONTENT, EXPANSION_CLOSE, 2, 2},
+    {EARLY, EXPANSION_CLOSE, 3, 2},
+    {EXPANSION_OPEN, LIST_MARKER, 4, 2},
+    {SAVE_ZERO, SAVE_ONE, 4, 1},
+    {SAVE_ONE, SAVE_ZERO, 4, 0},
+    {NAME_TEXT, RESTORE_ONE, 5, 0},
+    {RESTORE_ONE, NAME_TEXT, 5, 1},
+    {RESTORE_ZERO, RESTORE_ZERO, 5, 2},
+    {EXPANSION_CLOSE, EXPANSION_CLOSE, 6, 2},
+    {STRING_CONTENT, EXPANSION_CLOSE, 10, 0},
+    {EXPANSION_CLOSE, STRING_CONTENT, 11, 0},
+  };
+  Input source = input(text, sizeof(text) / sizeof(*text));
+  Scanner scanner = {.literal = {.quote = '\''}};
+  for (size_t i = 0; i < sizeof(steps) / sizeof(*steps); i++) {
+    bool valid[TOKEN_COUNT] = {[EARLY] = true};
+    valid[steps[i].expected] = valid[steps[i].alternative] = true;
+    assert(
+      tree_sitter_gyp_external_scanner_scan(&scanner, &source.lexer, valid)
+    );
+    assert(source.lexer.result_symbol == steps[i].expected);
+    assert(source.end == steps[i].end);
+    source.position = source.end;
+    refresh(&source);
+    char state[TREE_SITTER_SERIALIZATION_BUFFER_SIZE];
+    const unsigned bytes =
+      tree_sitter_gyp_external_scanner_serialize(&scanner, state);
+    scanner = (Scanner){0};
+    tree_sitter_gyp_external_scanner_deserialize(&scanner, state, bytes);
+    assert(scanner.open_parens == steps[i].open_parens);
+  }
+}
+
 static void adjacent_continuations_bound_repeated_lookahead(void) {
   enum { COUNT = 2048 };
   int32_t text[2 * COUNT];
@@ -490,8 +527,9 @@ int main(void) {
   failed_allocations_yield_no_token_and_leave_no_memory();
   unmatched_expansions_bound_repeated_lookahead();
   nested_commands_share_lookahead_to_the_first_close_or_lf();
+  inner_parentheses_are_saved_and_restored_around_an_expansion();
   adjacent_continuations_bound_repeated_lookahead();
   regex_range_endpoint_kind_and_host_extent_survive_serialization();
-  puts("19 scanner tests passed");
+  puts("20 scanner tests passed");
   return 0;
 }

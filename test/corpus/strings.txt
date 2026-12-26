@@ -22,25 +22,28 @@ Implicit string concatenation
           closing: (string_delimiter))))))
 
 ==================
-Raw strings preserve quote protection
+Raw strings keep backslashes and protected quotes in one text
+:cst
 ==================
-{'': r'a\b'}
+{'': r'a\b\'c\\'}
 ---
 
-(source_file
-  body: (dictionary
-    entry: (entry
-      key: (string
-        literal: (string_literal
-          opening: (string_delimiter)
-          closing: (string_delimiter)))
-      value: (string
-        literal: (string_literal
-          prefix: (string_prefix)
-          opening: (string_delimiter)
-          content: (string_content)
-          content: (raw_escape)
-          closing: (string_delimiter))))))
+0:0  - 0:17   source_file
+0:0  - 0:17     body: dictionary
+0:0  - 0:1        "{"
+0:1  - 0:16       entry: entry
+0:1  - 0:3          key: string
+0:1  - 0:3            literal: string_literal
+0:1  - 0:2              opening: string_delimiter `'`
+0:2  - 0:3              closing: string_delimiter `'`
+0:3  - 0:4          ":"
+0:5  - 0:16         value: string
+0:5  - 0:16           literal: string_literal
+0:5  - 0:6              prefix: string_prefix `r`
+0:6  - 0:7              opening: string_delimiter `'`
+0:7  - 0:15             content: string_content `a\\b\\'c\\\\`
+0:15 - 0:16             closing: string_delimiter `'`
+0:16 - 0:17       "}"
 
 ==================
 Named escape names keep escaped quotes and line continuations inside the literal
@@ -189,7 +192,7 @@ Empty named escape is invalid without consuming the closing quote
           closing: (string_delimiter))))))
 
 ==================
-Raw bytes and format literals preserve their escapes across incompatible concatenation
+Raw bytes and format literals keep their backslashes in the text across incompatible concatenation
 ==================
 {'': br'\x1' rb'\x1' fr'\x1' rf'\x1'}
 ---
@@ -205,13 +208,11 @@ Raw bytes and format literals preserve their escapes across incompatible concate
         literal: (string_literal
           prefix: (string_prefix)
           opening: (string_delimiter)
-          content: (raw_escape)
           content: (string_content)
           closing: (string_delimiter))
         literal: (string_literal
           prefix: (string_prefix)
           opening: (string_delimiter)
-          content: (raw_escape)
           content: (string_content)
           closing: (string_delimiter))
         issue: (syntax_issue
@@ -220,7 +221,6 @@ Raw bytes and format literals preserve their escapes across incompatible concate
               literal: (string_literal
                 prefix: (string_prefix)
                 opening: (string_delimiter)
-                content: (raw_escape)
                 content: (string_content)
                 closing: (string_delimiter)))))
         issue: (syntax_issue
@@ -229,7 +229,6 @@ Raw bytes and format literals preserve their escapes across incompatible concate
               literal: (string_literal
                 prefix: (string_prefix)
                 opening: (string_delimiter)
-                content: (raw_escape)
                 content: (string_content)
                 closing: (string_delimiter)))))))))
 
@@ -304,7 +303,7 @@ Uninterpreted content at EOF retains a trailing backslash and independent missin
         (missing_dictionary_close)))))
 
 ==================
-An unterminated raw bytes literal reports the incomplete escape and missing quote
+An unterminated raw bytes literal keeps a trailing backslash and reports only the missing quote
 ==================
 {'': br'\
 ---
@@ -320,9 +319,7 @@ An unterminated raw bytes literal reports the incomplete escape and missing quot
         literal: (string_literal
           prefix: (string_prefix)
           opening: (string_delimiter)
-          issue: (syntax_issue
-            (incomplete_syntax
-              (invalid_escape)))
+          content: (string_content)
           issue: (syntax_issue
             (incomplete_syntax
               (missing_string_close))))))
@@ -476,8 +473,6 @@ b'''}
           prefix: (string_prefix)
           opening: (string_delimiter)
           content: (string_content)
-          content: (raw_escape)
-          content: (string_content)
           closing: (string_delimiter))))))
 
 ==================
@@ -586,3 +581,121 @@ Nested expansions in a value literal followed by a second literal
           opening: (string_delimiter)
           content: (string_content)
           closing: (string_delimiter))))))
+
+==================
+A command keeps inner parentheses in the text on both sides of a nested expansion
+:cst
+==================
+{'': '<!(a (<(b(c))) d)'}
+---
+
+0:0  - 0:25   source_file
+0:0  - 0:25     body: dictionary
+0:0  - 0:1        "{"
+0:1  - 0:24       entry: entry
+0:1  - 0:3          key: string
+0:1  - 0:3            literal: string_literal
+0:1  - 0:2              opening: string_delimiter `'`
+0:2  - 0:3              closing: string_delimiter `'`
+0:3  - 0:4          ":"
+0:5  - 0:24         value: string
+0:5  - 0:24           literal: string_literal
+0:5  - 0:6              opening: string_delimiter `'`
+0:6  - 0:23             content: command_expansion
+0:6  - 0:7                "<"
+0:7  - 0:8                "!"
+0:8  - 0:9                "("
+0:9  - 0:12               content: string_content `a (`
+0:12 - 0:19               content: variable_expansion
+0:12 - 0:13                 "<"
+0:13 - 0:14                 "("
+0:14 - 0:18                 name: variable_name
+0:14 - 0:18                   string_content `b(c)`
+0:18 - 0:19                 ")"
+0:19 - 0:22               content: string_content `) d`
+0:22 - 0:23               ")"
+0:23 - 0:24             closing: string_delimiter `'`
+0:24 - 0:25       "}"
+
+==================
+A raw variable name owns nested expansions after a backslash
+:cst
+==================
+{'': r'<( a\<(b)>!(c) )'}
+---
+
+0:0  - 0:25   source_file
+0:0  - 0:25     body: dictionary
+0:0  - 0:1        "{"
+0:1  - 0:24       entry: entry
+0:1  - 0:3          key: string
+0:1  - 0:3            literal: string_literal
+0:1  - 0:2              opening: string_delimiter `'`
+0:2  - 0:3              closing: string_delimiter `'`
+0:3  - 0:4          ":"
+0:5  - 0:24         value: string
+0:5  - 0:24           literal: string_literal
+0:5  - 0:6              prefix: string_prefix `r`
+0:6  - 0:7              opening: string_delimiter `'`
+0:7  - 0:23             content: variable_expansion
+0:7  - 0:8                "<"
+0:8  - 0:9                "("
+0:9  - 0:10               string_content ` `
+0:10 - 0:21               name: variable_name
+0:10 - 0:12                 string_content `a\\`
+0:12 - 0:16                 variable_expansion
+0:12 - 0:13                   "<"
+0:13 - 0:14                   "("
+0:14 - 0:15                   name: variable_name
+0:14 - 0:15                     string_content `b`
+0:15 - 0:16                   ")"
+0:16 - 0:21                 command_expansion
+0:16 - 0:17                   ">"
+0:17 - 0:18                   "!"
+0:18 - 0:19                   "("
+0:19 - 0:20                   content: string_content `c`
+0:20 - 0:21                   ")"
+0:21 - 0:22               string_content ` `
+0:22 - 0:23               ")"
+0:23 - 0:24             closing: string_delimiter `'`
+0:24 - 0:25       "}"
+
+==================
+Doubled braces split the text around them while a backslash before a brace stays in the text
+:cst
+==================
+{'': f'a{{b\}}{c:\{d}{{e}'}
+---
+
+0:0  - 0:27   source_file
+0:0  - 0:27     body: dictionary
+0:0  - 0:1        "{"
+0:1  - 0:26       entry: entry
+0:1  - 0:3          key: string
+0:1  - 0:3            literal: string_literal
+0:1  - 0:2              opening: string_delimiter `'`
+0:2  - 0:3              closing: string_delimiter `'`
+0:3  - 0:4          ":"
+0:5  - 0:26         value: string
+0:5  - 0:26           literal: string_literal
+0:5  - 0:6              prefix: string_prefix `f`
+0:6  - 0:7              opening: string_delimiter `'`
+0:7  - 0:8              content: string_content `a`
+0:8  - 0:10             content: escaped_brace `{{`
+0:10 - 0:12             content: string_content `b\\`
+0:12 - 0:14             content: escaped_brace `}}`
+0:14 - 0:25             content: format_field
+0:14 - 0:15               "{"
+0:15 - 0:16               value: format_expression `c`
+0:16 - 0:24               format_spec
+0:16 - 0:17                 ":"
+0:17 - 0:18                 format_text `\\`
+0:18 - 0:21                 format_field
+0:18 - 0:19                   "{"
+0:19 - 0:20                   value: format_expression `d`
+0:20 - 0:21                   "}"
+0:21 - 0:23                 escaped_brace `{{`
+0:23 - 0:24                 format_text `e`
+0:24 - 0:25               "}"
+0:25 - 0:26             closing: string_delimiter `'`
+0:26 - 0:27       "}"

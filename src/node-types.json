@@ -433,7 +433,7 @@
             "named": true
           },
           {
-            "type": "raw_escape",
+            "type": "escaped_brace",
             "named": true
           },
           {
@@ -1155,10 +1155,6 @@
         },
         {
           "type": "format_text",
-          "named": true
-        },
-        {
-          "type": "raw_escape",
           "named": true
         }
       ]
@@ -2687,15 +2683,15 @@
             "named": true
           },
           {
+            "type": "escaped_brace",
+            "named": true
+          },
+          {
             "type": "format_field",
             "named": true
           },
           {
             "type": "pattern",
-            "named": true
-          },
-          {
-            "type": "raw_escape",
             "named": true
           },
           {
@@ -2912,15 +2908,49 @@
       "required": true,
       "types": [
         {
+          "type": "command_expansion",
+          "named": true
+        },
+        {
           "type": "escape_sequence",
           "named": true
         },
         {
-          "type": "raw_escape",
+          "type": "escaped_brace",
           "named": true
         },
         {
           "type": "string_content",
+          "named": true
+        },
+        {
+          "type": "variable_expansion",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "verbose_comment",
+    "named": true,
+    "fields": {
+      "issue": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "syntax_issue",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "comment_content",
           "named": true
         }
       ]
@@ -3255,10 +3285,6 @@
     "named": true
   },
   {
-    "type": "raw_escape",
-    "named": true
-  },
-  {
     "type": "start_anchor",
     "named": true
   },
@@ -3276,10 +3302,6 @@
   },
   {
     "type": "unicode_character_name",
-    "named": true
-  },
-  {
-    "type": "verbose_comment",
     "named": true
   },
   {

@@ -440,7 +440,26 @@ const finalCaptureCases = [
     captures: [[0, 2, "punctuation.bracket"]],
   },
   {
-    name: "raw bytes prefix and escape have separate captures",
+    name: "a command nested in a variable name keeps its own captures",
+    source: "{'':'<(a<!(b)c)'}",
+    captures: [
+      [0, 1, "punctuation.bracket"],
+      [1, 3, "punctuation.delimiter"],
+      [3, 4, "punctuation.delimiter"],
+      [4, 5, "punctuation.delimiter"],
+      [5, 7, "punctuation.special"],
+      [7, 8, "variable"],
+      [8, 11, "punctuation.special"],
+      [11, 12, "string"],
+      [12, 13, "punctuation.special"],
+      [13, 14, "variable"],
+      [14, 15, "punctuation.special"],
+      [15, 16, "punctuation.delimiter"],
+      [16, 17, "punctuation.bracket"],
+    ],
+  },
+  {
+    name: "raw bytes keep their backslash in the string capture",
     source: String.raw`{'': br'\x1'}`,
     captures: [
       [0, 1, "punctuation.bracket"],
@@ -448,8 +467,7 @@ const finalCaptureCases = [
       [3, 4, "punctuation.delimiter"],
       [5, 7, "string"],
       [7, 8, "punctuation.delimiter"],
-      [8, 10, "string.escape"],
-      [10, 11, "string"],
+      [8, 11, "string"],
       [11, 12, "punctuation.delimiter"],
       [12, 13, "punctuation.bracket"],
     ],
@@ -519,7 +537,7 @@ test("CRLF continuation captures exclude both newline bytes", () => {
 });
 
 test("regex literals, escapes, negated classes, counts and comments have distinct leaf captures", () => {
-  const source = String.raw`{'sources/': [['exclude', 'a\\.[^b]{2,3}(?#inside)']]} # outside`;
+  const source = String.raw`{'sources/': [['exclude', 'a\\.[^b]{2,3}(?#inside)(?x:#last)']]} # outside`;
   const start = source.indexOf("a\\\\");
   const end = source.indexOf("'", start);
   const ranges = captures(source).filter(
@@ -548,6 +566,12 @@ test("regex literals, escapes, negated classes, counts and comments have distinc
       ["#", "comment"],
       ["inside", "comment"],
       [")", "punctuation.bracket"],
+      ["(", "punctuation.bracket"],
+      ["?", "punctuation.special"],
+      ["x", "keyword.modifier"],
+      [":", "punctuation.delimiter"],
+      ["#", "comment"],
+      ["last)", "comment"],
       ["#", "comment"],
       [" outside", "comment"],
     ],
