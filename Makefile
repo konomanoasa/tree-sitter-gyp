@@ -1,5 +1,5 @@
 NAME := tree-sitter-gyp
-VERSION := 0.5.1
+VERSION := 0.6.0
 DESCRIPTION := Tree-sitter grammar for GYP.
 HOMEPAGE_URL := https://github.com/konomanoasa/tree-sitter-gyp
 
