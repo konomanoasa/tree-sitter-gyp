@@ -1,8 +1,686 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import language from "@konomanoasa/tree-sitter-gyp";
+import Parser from "tree-sitter";
 import { issues, walk } from "./support/cst.js";
-import { parse, parseMany } from "./support/parser.js";
+import { createParser, parse, parseMany } from "./support/parser.js";
+
+test("filter literals retain the written byte ranges for equivalent regex escapes", () => {
+  for (const spelling of [String.raw`r'\.'`, String.raw`'\\.'`]) {
+    const source = `{'日本': {'sources/': [['include', ${spelling}]]}}`;
+    const start = Buffer.byteLength(
+      source.slice(0, source.indexOf("\\", source.indexOf("include"))),
+    );
+    const size = spelling.startsWith("r") ? 2 : 3;
+    const tree = parse(source);
+    assert.deepEqual(issues(tree), []);
+    const escapes = [...walk(tree)].filter(
+      (node) => node.type === "literal_escape",
+    );
+    assert.deepEqual(
+      escapes.map((node) => [node.start, node.end]),
+      [
+        [
+          [0, start],
+          [0, start + size],
+        ],
+      ],
+    );
+  }
+});
+
+test("only directly written static sources filter pairs acquire a pattern", () => {
+  const sources = [
+    "{'sources': [['exclude', r'.']]}",
+    "{'sources!': [['include', '.']]}",
+    "{'other/': [['exclude', r'.']]}",
+    "{'sources' '/': [['exclude', '.']]}",
+    "{('sources/'): [['exclude', r'.']]}",
+    "{'sources/': ([['include', r'.']])}",
+    "{'sources/': [['other', '.'], ['in' 'clude', '.']]}",
+    "{'sources/': [['exclude', r'<(name)'], ['include', '<!(cmd)']]}",
+    "{'sources/': [['exclude', 'a' 'b'], ['include', 'a' + 'b']]}",
+    "{'sources/': [['exclude', 'a', 1], ['include', f'{x}']]}",
+    "{rb'sources/': [['exclude', '[']]}",
+    "{'sources/': [[b'include', '['], ['exclude', rB'['], ['include', b'(']]}",
+    "{'sources/': [['include', t'['], [Tr'exclude', '(']]}",
+    "{'sources/': [['exclude', '[']] + [['include', '(']] + []}",
+    "{'sources/': [['exclude', r'<|(paths.txt a b)'], ['include', '>tag(name)']]}",
+    "{'sources/': [['exclude', r'(?P<n>a(b))'], ['include', '>|(paths.txt a b)']]}",
+    String.raw`{'sources/': [['include', '\x3c\x7c(paths.txt a b)'], ['exclude', '<@my.tag-2(name)']]}`,
+    String.raw`{'sources/': [['exclude', '\N{FULL STOP}']]}`,
+    String.raw`{'sources/': [['exclude', '\x3c(name)'], ['include', '<\x28name)']]}`,
+  ];
+  for (const [i, tree] of parseMany(sources).entries()) {
+    assert.deepEqual(issues(tree), [], sources[i]);
+    assert.ok(
+      [...walk(tree)].every((n) => n.type !== "pattern" && n.type !== "ERROR"),
+      sources[i],
+    );
+  }
+});
+
+test("parentheses around a filter pair, operation or literal affect only that pair", () => {
+  const source =
+    "{'sources/': [['include', 'a'], (['exclude', 'b']), " +
+    "[('include'), 'c'], ['exclude', ('d')], ['include', 'e']]}";
+  const tree = parse(source);
+  assert.equal(tree.hasError, false);
+  assert.deepEqual(issues(tree), []);
+  assert.deepEqual(
+    [...walk(tree)]
+      .filter((node) =>
+        ["pattern", "parenthesized_expression"].includes(node.type),
+      )
+      .map((node) => [node.type, source.slice(node.start[1], node.end[1])]),
+    [
+      ["pattern", "a"],
+      ["parenthesized_expression", "(['exclude', 'b'])"],
+      ["parenthesized_expression", "('include')"],
+      ["parenthesized_expression", "('d')"],
+      ["pattern", "e"],
+    ],
+  );
+});
+
+test("literal text and expansion names span adjacent ordinary fragments", () => {
+  const cases = Object.entries({
+    "abc>def": ["abc>def"],
+    "a<^!@b<(name)c>d": ["a<^!@b", "<", "(", "name", ")", "c>d"],
+    "a<(b^(c)d": ["a<(b", "^", "(", "c", ")", "d"],
+    "a<!(b^c>d)e": ["a", "<", "!", "(", "b^c>d", ")", "e"],
+    "<( a b )": ["<", "(", " ", "a b", " ", ")"],
+    "a^b\\n>c": ["a^b", "\\n", ">c"],
+    "<!((a)b(c))": ["<", "!", "(", "(a)b(c)", ")"],
+    "<(((a<(b)))c)": ["<", "(", "((a", "<", "(", "b", ")", "))c", ")"],
+    "<( (a<!((b)c))d )": [
+      ["<", "(", " ", "(a"],
+      ["<", "!", "(", "(b)c", ")"],
+      [")d", " ", ")"],
+    ].flat(),
+    "<!(a(b\\t)c)": ["<", "!", "(", "a(b", "\\t", ")c", ")"],
+  });
+  const prefix = "{'x':'";
+  const sources = cases.map(([body]) => `${prefix}${body}'}`);
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const [body, expected] = cases[i];
+    assert.deepEqual(issues(tree), [], body);
+    const leaves = [...walk(tree)].filter(
+      (node) =>
+        !node.children.length &&
+        node.start[1] >= prefix.length &&
+        node.start[1] < prefix.length + body.length,
+    );
+    assert.deepEqual(
+      leaves.map((node) => sources[i].slice(node.start[1], node.end[1])),
+      expected,
+      body,
+    );
+  }
+});
+
+test("only expansions that run before sources filtering prevent a static pattern", () => {
+  const cases = [
+    ["'^(name)'", ["pattern"]],
+    ["r'^@(names)'", ["pattern"]],
+    ["'^!(printf ok)'", ["pattern"]],
+    ["r'^!@(printf ok)'", ["pattern"]],
+    ["'^!(<(name))'", ["command_expansion", "variable_expansion"]],
+    ["'^@(names)>(suffix)'", ["variable_expansion", "variable_expansion"]],
+    ["'''<(a\nb)'''", ["pattern"]],
+    [String.raw`'<(a\nb)'`, ["pattern"]],
+    [String.raw`'\x3c(a\nb)'`, ["pattern"]],
+    [String.raw`'\x3c(\na)'`, []],
+    [String.raw`r'<(a\nb)'`, ["variable_expansion"]],
+    [String.raw`r'<(a\)'`, ["variable_expansion"]],
+    [String.raw`r'\<(a)'`, ["variable_expansion"]],
+    [String.raw`r'<(a\(b)'`, ["pattern"]],
+    ["'''<(a\n<(b))'''", ["variable_expansion"]],
+    ["'''<!(x()<(a\nb))'''", ["command_expansion"]],
+  ];
+  const sources = cases.map(
+    ([literal]) => `{'sources/': [['include', ${literal}]]}`,
+  );
+  for (const [i, tree] of parseMany(sources).entries()) {
+    assert.equal(tree.hasError, false, sources[i]);
+    assert.deepEqual(issues(tree), [], sources[i]);
+    assert.deepEqual(
+      [...walk(tree)]
+        .map((node) => node.type)
+        .filter((type) => type === "pattern" || type.endsWith("_expansion")),
+      cases[i][1],
+      sources[i],
+    );
+  }
+});
+
+test("list addition preserves filters inside independently keyed dictionaries", () => {
+  const source =
+    "{'sources/': [{'sources/': [['include', r'^(linux|mac)']]}, ['exclude', r'[']] # filters\n" +
+    " + [['include', r'(']]}";
+  const tree = parse(source);
+  assert.equal(tree.hasError, false);
+  assert.deepEqual(issues(tree), []);
+  const patterns = [...walk(tree)].filter((node) => node.type === "pattern");
+  const start = source.indexOf("^(linux");
+  assert.deepEqual(
+    patterns.map((node) => [node.start, node.end]),
+    [
+      [
+        [0, start],
+        [0, start + "^(linux|mac)".length],
+      ],
+    ],
+  );
+  const sum = [...walk(tree)].find((node) => node.type === "binary_expression");
+  assert.ok(sum);
+  assert.deepEqual(
+    sum.children
+      .filter((node) => node.type === "list")
+      .map((node) => node.field),
+    ["left", "right"],
+  );
+});
+
+test("global and scoped flags retain every set even when the flags conflict", () => {
+  const cases = [
+    [
+      "r'(?a)(?#gap)(?iu)b'",
+      [
+        ["enable", "a"],
+        ["enable", "iu"],
+      ],
+    ],
+    [
+      String.raw`'(?x)(?u) # gap\n(?\x61)b'`,
+      [
+        ["enable", "x"],
+        ["enable", "u"],
+        ["enable", String.raw`\x61`],
+      ],
+    ],
+    [
+      "r'(?a)(?ia)(?u:b)'",
+      [
+        ["enable", "a"],
+        ["enable", "ia"],
+        ["enable", "u"],
+      ],
+    ],
+    [
+      "r'(?L)(?aLu:b)'",
+      [
+        ["enable", "L"],
+        ["enable", "aLu"],
+      ],
+    ],
+    [
+      "r'(?i-i:b)'",
+      [
+        ["enable", "i"],
+        ["disable", "i"],
+      ],
+    ],
+  ];
+  const sources = cases.map(
+    ([literal]) => `{'日': 0, 'sources/': [['include', ${literal}]]}`,
+  );
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const source = sources[i];
+    const bytes = Buffer.from(source);
+    assert.equal(tree.hasError, false, source);
+    assert.deepEqual(issues(tree), [], source);
+    assert.deepEqual(
+      [...walk(tree)]
+        .filter((node) => node.type === "flag_set")
+        .map((node) => [
+          node.field,
+          bytes.subarray(node.start[1], node.end[1]).toString(),
+        ]),
+      cases[i][1],
+      source,
+    );
+  }
+});
+
+test("conflicting x flags preserve the enclosing layout and repeated flags act once", () => {
+  const literal = "literal_character";
+  const verbose = "verbose_whitespace";
+  const cases = [
+    ["(?x-x:a b)", [literal]],
+    ["(?x)(?x-x:a b)", [verbose]],
+    ["(?xx-xx:a b)", [literal]],
+    ["(?x)(?xx-xx:a b)", [verbose]],
+    ["(?xx:a b) c", [verbose, literal]],
+    ["(?x)(?-xx:a b) c", [literal, verbose]],
+    ["(?x:(?x-x:a b) c) d", [verbose, verbose, literal]],
+    ["(?x)(?-x:(?x-x:a b) c) d", [literal, literal, verbose]],
+  ];
+  const sources = cases.map(
+    ([pattern]) => `{'sources/': [['include', r'${pattern}']]}`,
+  );
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const source = sources[i];
+    assert.equal(tree.hasError, false, source);
+    assert.deepEqual(issues(tree), [], source);
+    assert.deepEqual(
+      [...walk(tree)]
+        .filter((node) => source.slice(node.start[1], node.end[1]) === " ")
+        .map((node) => node.type),
+      cases[i][1],
+      source,
+    );
+  }
+});
+
+test("decoded pattern leaves retain the original UTF-8 spelling across physical lines", () => {
+  const cases = [
+    [
+      String.raw`r'\x2e'`,
+      [
+        ["\\x", "\\x"],
+        ["hexadecimal_digits", "2e"],
+      ],
+    ],
+
+    [
+      String.raw`r'(?P<n>.)\1\123\u0041\U00000041\N{SPACE}'`,
+      [
+        ["(", "("],
+        ["?P", "?P"],
+        ["<", "<"],
+        ["group_name", "n"],
+        [">", ">"],
+        ["wildcard", "."],
+        [")", ")"],
+        ["\\", "\\"],
+        ["group_id", "1"],
+        ["\\", "\\"],
+        ["octal_digits", "123"],
+        ["\\u", "\\u"],
+        ["hexadecimal_digits", "0041"],
+        ["\\U", "\\U"],
+        ["hexadecimal_digits", "00000041"],
+        ["\\N", "\\N"],
+        ["{", "{"],
+        ["unicode_character_name", "SPACE"],
+        ["}", "}"],
+      ],
+    ],
+    [
+      String.raw`'\x5cx\x34\x31'`,
+      [
+        ["\\x", String.raw`\x5cx`],
+        ["hexadecimal_digits", String.raw`\x34\x31`],
+      ],
+    ],
+    [String.raw`'\x2e'`, [["wildcard", String.raw`\x2e`]]],
+    [String.raw`'\b'`, [["literal_character", String.raw`\b`]]],
+    [String.raw`r'\b'`, [["word_boundary_escape", String.raw`\b`]]],
+    [
+      String.raw`u'日\U0001F642\056'`,
+      [
+        ["literal_character", "日"],
+        ["literal_character", String.raw`\U0001F642`],
+        ["wildcard", String.raw`\056`],
+      ],
+    ],
+    [
+      "'a\\\r\nb'",
+      [
+        ["literal_character", "a"],
+        ["escape_sequence", "\\\r\n"],
+        ["literal_character", "b"],
+      ],
+    ],
+    ["'" + "\\\\" + "\\\n" + ".'", [["literal_escape", "\\\\" + "\\\n" + "."]]],
+    [
+      "R'''日\r\n🙂'''",
+      [
+        ["literal_character", "日"],
+        ["literal_character", "\r\n"],
+        ["literal_character", "🙂"],
+      ],
+    ],
+    [
+      String.raw`'\x28?x:a\x20b\x29'`,
+      [
+        ["(", String.raw`\x28`],
+        ["?", "?"],
+        ["flag_set", "x"],
+        [":", ":"],
+        ["literal_character", "a"],
+        ["verbose_whitespace", String.raw`\x20`],
+        ["literal_character", "b"],
+        [")", String.raw`\x29`],
+      ],
+    ],
+  ];
+  const sources = cases.map(
+    ([literal]) => `{'sources/': [['include', ${literal}]]}`,
+  );
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const bytes = Buffer.from(sources[i]);
+    const rows = [0];
+    for (let j = 0; j < bytes.length; j++)
+      if (bytes[j] === 10) rows.push(j + 1);
+    const offset = ([row, column]) => rows[row] + column;
+    const pattern = [...walk(tree)].find((node) => node.type === "pattern");
+    assert.ok(pattern, sources[i]);
+    assert.deepEqual(issues(tree), [], sources[i]);
+    const leaves = [...walk(pattern)].filter(
+      (node) => node.children.length === 0,
+    );
+    assert.deepEqual(
+      leaves.map((node) => [
+        node.type,
+        bytes.subarray(offset(node.start), offset(node.end)).toString(),
+      ]),
+      cases[i][1],
+      sources[i],
+    );
+  }
+});
+
+test("scoped flags and lookbehind operators keep distinct roles", () => {
+  const root = parse("{'sources/': [['include', r'(?im-x:(?<=a)(?<!b))']]}");
+  assert.deepEqual(issues(root), []);
+  const nodes = [...walk(root)];
+  assert.deepEqual(
+    nodes.filter((node) => node.type === "flag_set").map((node) => node.field),
+    ["enable", "disable"],
+  );
+  assert.deepEqual(
+    nodes
+      .filter((node) => ["-", "<=", "<!"].includes(node.type))
+      .map((node) => node.type),
+    ["-", "<=", "<!"],
+  );
+});
+
+test("an unfinished regex class belongs to its literal at either the quote or EOF", () => {
+  const prefix = "{'sources/': [['include', r'[ab";
+  for (const [suffix, outcome] of [
+    ["']]}", "invalid_syntax"],
+    ["", "incomplete_syntax"],
+  ]) {
+    const nodes = [...walk(parse(prefix + suffix))];
+    const set = nodes.find((node) => node.type === "character_class");
+    assert.ok(set);
+    const issue = set.children.find((node) => node.field === "issue");
+    assert.ok(issue);
+    assert.deepEqual(
+      issue.children.map((node) => node.type),
+      [outcome],
+    );
+    assert.equal(
+      issue.children[0].children[0].type,
+      "missing_regex_class_close",
+    );
+    assert.deepEqual(issue.start, [0, prefix.length]);
+    assert.deepEqual(issue.end, issue.start);
+    assert.ok(nodes.every((node) => node.type !== "ERROR"));
+  }
+});
+
+test("empty source exposes the required dictionary at EOF", () => {
+  assert.deepEqual(issues(parse("")), [
+    {
+      outcome: "incomplete_syntax",
+      reason: "missing_dictionary",
+      start: [0, 0],
+      end: [0, 0],
+    },
+  ]);
+});
+
+test("non-ASCII invalid literals retain their complete byte range and following entry", () => {
+  const cases = [
+    { token: "é", reason: "invalid_value", owner: "entry", start: 5, end: 7 },
+    {
+      token: "a日🙂",
+      reason: "invalid_value",
+      owner: "entry",
+      start: 5,
+      end: 13,
+    },
+    { token: "a@é", reason: "invalid_value", owner: "entry", start: 5, end: 9 },
+    {
+      token: "1é",
+      reason: "invalid_integer",
+      owner: "integer",
+      start: 5,
+      end: 8,
+    },
+    {
+      token: "1日🙂",
+      reason: "invalid_integer",
+      owner: "integer",
+      start: 5,
+      end: 13,
+    },
+    {
+      token: "1@é",
+      reason: "invalid_integer",
+      owner: "integer",
+      start: 5,
+      end: 9,
+    },
+    {
+      token: "1e+é",
+      reason: "invalid_integer",
+      owner: "integer",
+      start: 5,
+      end: 10,
+    },
+    {
+      token: "-1é",
+      reason: "invalid_integer",
+      owner: "integer",
+      start: 6,
+      end: 9,
+    },
+  ];
+  const sources = cases.map(({ token }) => `{'': ${token}, 'ok': 2}`);
+  for (const [index, tree] of parseMany(sources).entries()) {
+    const { reason, owner, start, end } = cases[index];
+    assert.deepEqual(
+      issues(tree),
+      [
+        {
+          outcome: "invalid_syntax",
+          reason,
+          start: [0, start],
+          end: [0, end],
+        },
+      ],
+      sources[index],
+    );
+    const parent = [...walk(tree)].find((node) =>
+      node.children.some((child) => child.type === "syntax_issue"),
+    );
+    assert.equal(parent.type, owner, sources[index]);
+    const dictionary = tree.children.find((node) => node.type === "dictionary");
+    assert.equal(
+      dictionary.children.filter((node) => node.type === "entry").length,
+      2,
+      sources[index],
+    );
+    assert.ok(
+      [...walk(tree)].every((node) => node.type !== "ERROR"),
+      sources[index],
+    );
+  }
+});
+
+test("every prefix of valid nested literals can be completed without an invalid issue", () => {
+  const complete = [
+    String.raw`{'key': [r'raw\text', u'\x12\u1234\U00012345\N{LATIN CAPITAL LETTER A}', -123], 'b': '''line
+2''', 'e': {}}`,
+    "{# comment\r\n'a' \\\n: + \\\n2, 'b': ['a' # join\n'b']}",
+    String.raw`{'k': [b'\x00\377' rb'a', T'{1}' Rt'\x1']}`,
+    "(({'k': [0x_E + --0b_1, 0o7, 0_0, True, False, f'{2:03d}']}))",
+    "{'k': f'{'a'}'}",
+    "{'k':f'{'}'}'}",
+    `{"k": fr"{["a"][0]}"}`,
+    "{'k': f'''{'''a\nb'''}'''}",
+    "{'k': f'{'a\\\nb' + 'c'}'}",
+  ];
+  const sources = complete.flatMap((source) =>
+    Array.from({ length: source.length + 1 }, (_, length) =>
+      source.slice(0, length),
+    ),
+  );
+  const trees = parseMany(sources);
+  for (const [index, tree] of trees.entries()) {
+    assert.equal(tree.type, "source_file", sources[index]);
+    assert.ok(
+      [...walk(tree)].every((node) => node.type !== "ERROR"),
+      sources[index],
+    );
+    assert.ok(
+      issues(tree).every((issue) => issue.outcome === "incomplete_syntax"),
+      sources[index],
+    );
+  }
+  for (const tree of parseMany(complete)) assert.deepEqual(issues(tree), []);
+});
+
+test("comments and continuations stay separate extras and leave the next indentation visible", () => {
+  const parser = createParser();
+  const source =
+    "\n  # pre\r\n \t#\n  \\\n{'k': [\n# one\n #two\n\\\n\n#three\r\n]}";
+  const root = parser.parse(source).rootNode;
+  assert.equal(root.hasError, false);
+  const extras = new Parser.Query(
+    language,
+    "[(comment) (line_continuation)] @extra",
+  );
+  assert.deepEqual(
+    extras
+      .captures(root)
+      .map(({ node }) => [
+        node.parent?.type,
+        node.isExtra,
+        node.text,
+        node.children.map((child) => child.text),
+      ]),
+    [
+      ["source_file", true, "# pre", ["#", " pre"]],
+      ["source_file", true, "#", ["#"]],
+      ["source_file", true, "\\\n", ["\\"]],
+      ["list", true, "# one", ["#", " one"]],
+      ["list", true, "#two", ["#", "two"]],
+      ["list", true, "\\\n", ["\\"]],
+      ["list", true, "#three", ["#", "three"]],
+    ],
+  );
+  assert.deepEqual(
+    root.descendantsOfType("invalid_indentation").map((node) => node.text),
+    ["  "],
+  );
+});
+
+test("layout between container tokens preserves values and ownership", () => {
+  const layouts = [
+    " ",
+    "\t",
+    "\f",
+    "\n",
+    "\r",
+    "\r\n",
+    "# comment\n",
+    "\\\n",
+    "\\\r\n",
+  ];
+  const tokens = ["{", "'key'", ":", "[", "+", "12", ",", "{", "}", "]", "}"];
+  const sources = layouts.map((layout) => tokens.join(layout));
+  for (const tree of parseMany(sources)) {
+    assert.deepEqual(issues(tree), []);
+    const semantic = [...walk(tree)].filter((node) =>
+      ["dictionary", "entry", "list", "integer"].includes(node.type),
+    );
+    assert.deepEqual(
+      semantic.map((node) => [node.type, node.field]),
+      [
+        ["dictionary", "body"],
+        ["entry", "entry"],
+        ["list", "value"],
+        ["integer", "element"],
+        ["dictionary", "element"],
+      ],
+    );
+  }
+});
+
+test("single token insertions keep supported recovery inside public syntax issues", () => {
+  const source = "{'a':[1,'x',{'b':2}]}";
+  const insertions = [
+    ":",
+    ",",
+    "}",
+    "]",
+    "{",
+    "[",
+    "'",
+    '"',
+    "r",
+    "-",
+    "#",
+    "\\",
+    "\0",
+    "@",
+  ];
+  const sources = [
+    ...new Set(
+      insertions.flatMap((inserted) =>
+        Array.from(
+          { length: source.length + 1 },
+          (_, index) => source.slice(0, index) + inserted + source.slice(index),
+        ),
+      ),
+    ),
+  ];
+  const sourcesPerBatch = 64;
+  for (let offset = 0; offset < sources.length; offset += sourcesPerBatch) {
+    const batch = sources.slice(offset, offset + sourcesPerBatch);
+    for (const [index, tree] of parseMany(batch).entries()) {
+      assert.equal(tree.type, "source_file", batch[index]);
+      assert.ok(
+        [...walk(tree)].every((node) => node.type !== "ERROR"),
+        batch[index],
+      );
+    }
+  }
+});
+
+test("format fields separate delimiters, conversion, nested fields and continuous format text", () => {
+  const parser = createParser();
+  const leaves = (node) =>
+    node.childCount ? node.children.flatMap(leaves) : [node.text];
+  for (const [body, expected] of Object.entries({
+    "{2:03d}": ["{", "2", ":", "03d", "}"],
+    "{x:>8}": ["{", "x", ":", ">8", "}"],
+    "{ x = !r:>8}": ["{", "x", "=", "!", "r", ":", ">8", "}"],
+    "{x:>10.{p}f}": ["{", "x", ":", ">10.", "{", "p", "}", "f", "}"],
+    "{x:>{𝒜 #c\n}}": ["{", "x", ":", ">", "{", "𝒜", "#", "c", "}", "}"],
+    "{x:ab\\x41cd}": ["{", "x", ":", "ab", "\\x", "41", "cd", "}"],
+    "{𝒜:>8}": ["{", "𝒜", ":", ">8", "}"],
+  })) {
+    const source = `{'k':f'${body}'}`;
+    for (const bufferSize of [2, 32768]) {
+      const root = parser.parse(source, null, { bufferSize }).rootNode;
+      assert.equal(root.hasError, false, source);
+      assert.equal(root.descendantsOfType("syntax_issue").length, 0, source);
+      assert.deepEqual(
+        leaves(root.descendantsOfType("format_field")[0]),
+        expected,
+        source,
+      );
+    }
+  }
+});
 
 test("Python group headers, flags and escape categories stay inside static patterns", () => {
   const cases = [
@@ -364,50 +1042,6 @@ test("class ranges keep reversed endpoints and diagnose only missing delimiters 
   }
 });
 
-test("long alternatives, nested groups and an unfinished class retain their structure after an edit", () => {
-  const alternativeCount = 512;
-  const groupDepth = 120;
-  const classCharacterCount = 768;
-  const cases = [
-    [
-      Array(alternativeCount).fill("a").join("|"),
-      "concatenation",
-      alternativeCount,
-      [],
-    ],
-    [
-      `${"(".repeat(groupDepth)}a${")".repeat(groupDepth)}`,
-      "capturing_group",
-      groupDepth,
-      [],
-    ],
-    [
-      `[${"a".repeat(classCharacterCount)}`,
-      "class_character",
-      classCharacterCount,
-      ["missing_regex_class_close"],
-    ],
-  ];
-  for (const [body, kind, count, reasons] of cases) {
-    const source = `{'sources/': [['include', r'${body}']]}`;
-    const i = source.indexOf("a", source.indexOf("r'"));
-    const tree = parse(source, [`${i} 1 b`]);
-    assert.deepEqual(
-      tree,
-      parse(`${source.slice(0, i)}b${source.slice(i + 1)}`),
-    );
-    assert.equal(tree.hasError, false);
-    assert.equal(
-      [...walk(tree)].filter((node) => node.type === kind).length,
-      count,
-    );
-    assert.deepEqual(
-      issues(tree).map((item) => item.reason),
-      reasons,
-    );
-  }
-});
-
 test("a host line continuation between decoded units preserves the regex hierarchy", () => {
   const shape = (node) => [
     node.type,
@@ -670,385 +1304,6 @@ test("Unicode escape prefixes that cannot complete within U+10FFFF stay invalid 
   });
 });
 
-test("decoding failures between entry components do not fabricate missing separators or values", () => {
-  const contexts = [
-    { prefix: "{", suffix: ":1}", offset: 1 },
-    { prefix: "{'k'", suffix: ":1}", offset: 4 },
-    { prefix: "{'k':", suffix: "1}", offset: 5 },
-    { prefix: "{'k':", suffix: "}", offset: 5 },
-  ];
-  const sources = contexts.map(({ prefix, suffix }) =>
-    Buffer.concat([
-      Buffer.from(prefix),
-      Buffer.from([0xff]),
-      Buffer.from(suffix),
-    ]),
-  );
-  for (const [index, tree] of parseMany(sources).entries()) {
-    const { offset } = contexts[index];
-    assert.deepEqual(issues(tree), [
-      {
-        outcome: "invalid_syntax",
-        reason: "invalid_encoding",
-        start: [0, offset],
-        end: [0, offset + 1],
-      },
-    ]);
-    const entry = [...walk(tree)].find((node) => node.type === "entry");
-    assert.ok(entry.children.some((node) => node.type === "syntax_issue"));
-  }
-});
-
-test("failed prefix lookahead keeps the following invalid byte separate from the bare word", () => {
-  for (const { bytes, reason } of [
-    { bytes: Buffer.from([0xff]), reason: "invalid_encoding" },
-    { bytes: Buffer.from([0]), reason: "invalid_character" },
-  ]) {
-    const contexts = [
-      { prefix: "{'a' abc", suffix: ":1}", wordStart: 5, invalidStart: 8 },
-      {
-        prefix: "{'': ['a' abc",
-        suffix: "]}",
-        wordStart: 10,
-        invalidStart: 13,
-      },
-    ];
-    const sources = contexts.map(({ prefix, suffix }) =>
-      Buffer.concat([Buffer.from(prefix), bytes, Buffer.from(suffix)]),
-    );
-    for (const [index, tree] of parseMany(sources).entries()) {
-      const { wordStart, invalidStart } = contexts[index];
-      assert.deepEqual(
-        issues(tree).filter((issue) =>
-          ["invalid_value", reason].includes(issue.reason),
-        ),
-        [
-          {
-            outcome: "invalid_syntax",
-            reason: "invalid_value",
-            start: [0, wordStart],
-            end: [0, invalidStart],
-          },
-          {
-            outcome: "invalid_syntax",
-            reason,
-            start: [0, invalidStart],
-            end: [0, invalidStart + 1],
-          },
-        ],
-      );
-      assert.ok([...walk(tree)].every((node) => node.type !== "ERROR"));
-    }
-  }
-});
-
-test("invalid bytes after an integer sign preserve digits of the same logical line without derived issues", () => {
-  const issue = (outcome, reason, start, end) => ({
-    outcome,
-    reason,
-    start,
-    end,
-  });
-  const cases = [
-    {
-      source: Buffer.from([0x2d, 0, 0xff, 0x31, 0x32]),
-      expected: [
-        issue("invalid_syntax", "non_dictionary_root", [0, 0], [0, 5]),
-        issue("invalid_syntax", "invalid_character", [0, 1], [0, 2]),
-        issue("invalid_syntax", "invalid_encoding", [0, 2], [0, 3]),
-      ],
-      digits: [
-        [
-          [0, 3],
-          [0, 5],
-        ],
-      ],
-    },
-  ];
-  for (const { byte, reason } of [
-    { byte: 0xff, reason: "invalid_encoding" },
-    { byte: 0, reason: "invalid_character" },
-  ]) {
-    const source = (prefix, suffix) =>
-      Buffer.concat([
-        Buffer.from(prefix),
-        Buffer.from([byte]),
-        Buffer.from(suffix),
-      ]);
-    const invalid = (row, column) =>
-      issue("invalid_syntax", reason, [row, column], [row, column + 1]);
-    cases.push(
-      {
-        source: source("{'': -", "12}"),
-        expected: [invalid(0, 6)],
-        digits: [
-          [
-            [0, 7],
-            [0, 9],
-          ],
-        ],
-      },
-      {
-        source: Buffer.concat([
-          source("{'': -", " "),
-          Buffer.from([byte]),
-          Buffer.from("12}"),
-        ]),
-        expected: [invalid(0, 6), invalid(0, 8)],
-        digits: [
-          [
-            [0, 9],
-            [0, 11],
-          ],
-        ],
-      },
-      {
-        source: source("{'': -", "}"),
-        expected: [invalid(0, 6)],
-        digits: [],
-      },
-      {
-        source: source("{'': -", ""),
-        expected: [
-          invalid(0, 6),
-          issue(
-            "incomplete_syntax",
-            "missing_dictionary_close",
-            [0, 7],
-            [0, 7],
-          ),
-        ],
-        digits: [],
-      },
-      {
-        source: source("-", " 12"),
-        expected: [
-          issue("invalid_syntax", "non_dictionary_root", [0, 0], [0, 5]),
-          invalid(0, 1),
-        ],
-        digits: [
-          [
-            [0, 3],
-            [0, 5],
-          ],
-        ],
-      },
-      {
-        source: source("-", "\\\n12"),
-        expected: [
-          issue("invalid_syntax", "non_dictionary_root", [0, 0], [1, 2]),
-          invalid(0, 1),
-        ],
-        digits: [
-          [
-            [1, 0],
-            [1, 2],
-          ],
-        ],
-      },
-      {
-        source: source("-", "\n12"),
-        expected: [
-          issue("invalid_syntax", "non_dictionary_root", [0, 0], [0, 2]),
-          invalid(0, 1),
-          issue("invalid_syntax", "extra_root_value", [1, 0], [1, 2]),
-        ],
-        digits: [],
-      },
-    );
-  }
-  for (const [index, tree] of parseMany(
-    cases.map(({ source }) => source),
-  ).entries()) {
-    const { source, expected, digits } = cases[index];
-    const message = JSON.stringify(source.toString("latin1"));
-    assert.deepEqual(issues(tree), expected, message);
-    const integer = [...walk(tree)].find((node) => node.type === "integer");
-    assert.equal(
-      integer.children.find((node) => node.named)?.type,
-      "syntax_issue",
-      message,
-    );
-    assert.deepEqual(
-      integer.children
-        .filter((node) => node.field === "digits")
-        .map((node) => [node.start, node.end]),
-      digits,
-      message,
-    );
-    assert.ok(
-      [...walk(tree)].every((node) => node.type !== "ERROR"),
-      message,
-    );
-  }
-});
-
-test("invalid bytes between a sign and its operand stay in the unary expression", () => {
-  const cases = [];
-  for (const { byte, reason } of [
-    { byte: 0, reason: "invalid_character" },
-    { byte: 0xff, reason: "invalid_encoding" },
-  ]) {
-    for (const [value, field, type] of [
-      ["True", "operand", "boolean"],
-      ["(1)", "operand", "parenthesized_expression"],
-      ["foo", "issue", "syntax_issue"],
-    ]) {
-      const source = Buffer.concat([
-        Buffer.from("{'k':[-"),
-        Buffer.from([byte]),
-        Buffer.from(`${value}]}`),
-      ]);
-      const expected = [
-        { outcome: "invalid_syntax", reason, start: [0, 7], end: [0, 8] },
-      ];
-      if (field === "issue") {
-        expected.push({
-          outcome: "invalid_syntax",
-          reason: "invalid_value",
-          start: [0, 8],
-          end: [0, 11],
-        });
-      }
-      cases.push({ source, field, type, expected });
-    }
-  }
-  for (const [index, tree] of parseMany(
-    cases.map(({ source }) => source),
-  ).entries()) {
-    const { source, field, type, expected } = cases[index];
-    const message = JSON.stringify(source.toString("latin1"));
-    assert.deepEqual(issues(tree), expected, message);
-    const unary = [...walk(tree)].find(
-      (node) => node.type === "unary_expression",
-    );
-    assert.ok(unary, message);
-    assert.equal(unary.children[0].type, "-", message);
-    assert.deepEqual(
-      unary.children
-        .filter((node) => node.named)
-        .map((node) => [node.field, node.type]),
-      [
-        ["issue", "syntax_issue"],
-        [field, type],
-      ],
-      message,
-    );
-    assert.equal(tree.hasError, false, message);
-  }
-});
-
-test("a sign followed by NUL respects logical lines and separate list elements", () => {
-  const root = ["non_dictionary_root", "invalid_character"];
-  const missingComma = ["invalid_character", "missing_comma"];
-  const cases = [
-    { source: "-\0True", owner: "unary_expression", reasons: root },
-    { source: "+\0\\\n(1)", owner: "unary_expression", reasons: root },
-    {
-      source: "-\0\nTrue",
-      owner: "integer",
-      reasons: [...root, "extra_root_value"],
-    },
-    {
-      source: "{'k':[-\0#c\nFalse]}",
-      owner: "unary_expression",
-      reasons: ["invalid_character"],
-    },
-    {
-      source: "{'k':[-\0True False]}",
-      owner: "unary_expression",
-      reasons: missingComma,
-    },
-    { source: "{'k':[-\0r'x']}", owner: "integer", reasons: missingComma },
-  ];
-  for (const [index, tree] of parseMany(
-    cases.map(({ source }) => source),
-  ).entries()) {
-    const { source, owner, reasons } = cases[index];
-    assert.deepEqual(
-      issues(tree).map(({ reason }) => reason),
-      reasons,
-      source,
-    );
-    const signed = [...walk(tree)].find((node) =>
-      node.children.some(({ type }) => type === "-" || type === "+"),
-    );
-    assert.equal(signed?.type, owner, source);
-    assert.equal(tree.hasError, false, source);
-  }
-});
-
-test("invalid bytes after a line continuation marker do not duplicate missing newline or indentation issues", () => {
-  const contexts = [
-    {
-      prefix: "{}\\",
-      suffix: "\n",
-      invalid: [0, 3],
-      continuation: [
-        [0, 2],
-        [1, 0],
-      ],
-      trailing: [
-        {
-          outcome: "incomplete_syntax",
-          reason: "missing_line_continuation_content",
-          start: [1, 0],
-          end: [1, 0],
-        },
-      ],
-    },
-    {
-      prefix: "{}\\",
-      suffix: "",
-      invalid: [0, 3],
-      continuation: [
-        [0, 2],
-        [0, 4],
-      ],
-      trailing: [],
-    },
-    {
-      prefix: "{}\n \\",
-      suffix: "\n\n",
-      invalid: [1, 2],
-      continuation: [
-        [1, 1],
-        [2, 0],
-      ],
-      trailing: [],
-    },
-  ];
-  for (const { bytes, reason } of [
-    { bytes: Buffer.from([0xff]), reason: "invalid_encoding" },
-    { bytes: Buffer.from([0]), reason: "invalid_character" },
-  ]) {
-    const sources = contexts.map(({ prefix, suffix }) =>
-      Buffer.concat([Buffer.from(prefix), bytes, Buffer.from(suffix)]),
-    );
-    for (const [index, tree] of parseMany(sources).entries()) {
-      const { invalid, continuation, trailing } = contexts[index];
-      assert.deepEqual(issues(tree), [
-        {
-          outcome: "invalid_syntax",
-          reason,
-          start: invalid,
-          end: [invalid[0], invalid[1] + 1],
-        },
-        ...trailing,
-      ]);
-      const node = [...walk(tree)].find(
-        (node) => node.type === "line_continuation",
-      );
-      assert.equal(
-        node.children.find((child) => child.named)?.type,
-        "syntax_issue",
-      );
-      assert.deepEqual([node.start, node.end], continuation);
-      assert.ok([...walk(tree)].every((node) => node.type !== "ERROR"));
-    }
-  }
-});
-
 test("bytes literals split byte escapes but leave Unicode escape payloads as text", () => {
   const source = String.raw`{'k':B'\xFF\377\u1\U2\N{x}' + 'text'}`;
   const tree = parse(source);
@@ -1188,46 +1443,6 @@ test("EOF prefix issues are incomplete only when a boolean completion removes th
       outcome === incomplete ? [] : [invalid],
       completions[i],
     );
-  }
-});
-
-test("unsupported prefix bodies retain decoding failures without derived escape issues", () => {
-  for (const { byte, reason } of [
-    { byte: 0, reason: "invalid_character" },
-    { byte: 0xff, reason: "invalid_encoding" },
-  ]) {
-    const sources = ["bf", "rr"].map((prefix) =>
-      Buffer.concat([
-        Buffer.from(`{'': ${prefix}'\\`),
-        Buffer.from([byte]),
-        Buffer.from("é'}"),
-      ]),
-    );
-    for (const tree of parseMany(sources)) {
-      assert.deepEqual(issues(tree), [
-        {
-          outcome: "invalid_syntax",
-          reason: "invalid_string_prefix",
-          start: [0, 5],
-          end: [0, 7],
-        },
-        { outcome: "invalid_syntax", reason, start: [0, 9], end: [0, 10] },
-      ]);
-      const literal = [...walk(tree)].find(
-        (node) =>
-          node.type === "string_literal" &&
-          node.children.some((child) => child.type === "syntax_issue"),
-      );
-      assert.equal(
-        literal.children.filter((node) => node.field === "issue").length,
-        2,
-      );
-      assert.deepEqual(
-        literal.children.find((node) => node.field === "closing").start,
-        [0, 12],
-      );
-      assert.ok([...walk(tree)].every((node) => node.type !== "ERROR"));
-    }
   }
 });
 

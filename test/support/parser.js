@@ -1,105 +1,71 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, before } from "node:test";
-import { createTreeSitter, root } from "../../scripts/tree-sitter.js";
+import { after } from "node:test";
+import Parser from "tree-sitter";
+import language from "../../bindings/node/index.js";
+import { buildParser, createTreeSitter } from "../../scripts/tree-sitter.js";
 import { readTrees } from "./cst.js";
+
+export function createParser() {
+  const parser = new Parser();
+  parser.setLanguage(language);
+  return parser;
+}
 
 let runner;
 let library;
-const buildTimeoutMs = 60000;
-
-before(() => {
-  runner = createTreeSitter();
-  library = join(
-    runner.directory,
-    process.platform === "win32" ? "gyp.dll" : "gyp.so",
-  );
-  const built = runner.run(["build", root, "--output", library], {
-    timeout: buildTimeoutMs,
-  });
-  assert.ifError(built.error);
-  assert.equal(built.status, 0, built.stdout + built.stderr);
-});
-
 after(() => runner?.close());
 
-const timeoutMs = 10000;
-const maxOutputBytes = 32 * 1024 * 1024;
+const commandTimeoutMs = 10_000;
+const cstOutputLimitBytes = 32 * 1024 * 1024;
 
-function run(args, cwd = root, allowedStatuses = [0]) {
+function runParserCommand(args) {
   const result = runner.run(args, {
-    cwd,
-    encoding: "utf8",
-    timeout: timeoutMs,
-    maxBuffer: maxOutputBytes,
+    timeout: commandTimeoutMs,
+    maxBuffer: cstOutputLimitBytes,
   });
   assert.ifError(result.error);
-  assert.ok(result.status !== null);
+  assert.equal(result.signal, null);
   assert.ok(
-    allowedStatuses.includes(result.status),
-    `${args[0]} exited ${result.status}\n${result.stderr}\n${result.stdout.slice(-4000)}`,
+    result.status === 0 || result.status === 1,
+    (result.stdout ?? "") + result.stderr,
   );
-  return result.stdout;
+  return result;
 }
 
-function fixture(source, use) {
-  const directory = mkdtempSync(join(runner.directory, "test-"));
-  const path = join(directory, "input.gyp");
-  writeFileSync(path, source);
-  try {
-    return use(path, directory);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+function parseFiles(sources, edits) {
+  runner ??= createTreeSitter();
+  library ??= buildParser(runner);
+  using directory = mkdtempDisposableSync(join(runner.directory, "input-"));
+  const paths = sources.map((source, index) => {
+    const path = join(directory.path, `${index}.gyp`);
+    writeFileSync(path, source);
+    return path;
+  });
+  const result = runParserCommand([
+    "parse",
+    "--cst",
+    "--encoding",
+    "utf8",
+    "--lib-path",
+    library,
+    "--lang-name",
+    "gyp",
+    ...paths,
+    ...(edits.length ? ["--edits", ...edits] : []),
+  ]);
+  const trees = readTrees(result.stdout);
+  assert.equal(trees.length, sources.length);
+  return trees;
 }
 
 export function parse(source, edits = []) {
-  return fixture(source, (path) => {
-    const args = [
-      "parse",
-      "--cst",
-      "--encoding",
-      "utf8",
-      "--lib-path",
-      library,
-      "--lang-name",
-      "gyp",
-      path,
-    ];
-    if (edits.length) args.push("--edits", ...edits);
-    const trees = readTrees(run(args, root, [0, 1]));
-    assert.equal(trees.length, 1);
-    assert.equal(trees[0].type, "source_file");
-    return trees[0];
-  });
+  const [tree] = parseFiles([source], edits);
+  assert.equal(tree.type, "source_file");
+  return tree;
 }
 
 export function parseMany(sources) {
-  return fixture("", (_path, directory) => {
-    const paths = sources.map((source, index) => {
-      const path = join(directory, `${index}.gyp`);
-      writeFileSync(path, source);
-      return path;
-    });
-    const trees = readTrees(
-      run(
-        [
-          "parse",
-          "--cst",
-          "--encoding",
-          "utf8",
-          "--lib-path",
-          library,
-          "--lang-name",
-          "gyp",
-          ...paths,
-        ],
-        root,
-        [0, 1],
-      ),
-    );
-    assert.equal(trees.length, sources.length);
-    return trees;
-  });
+  return parseFiles(sources, []);
 }

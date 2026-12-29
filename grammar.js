@@ -597,8 +597,6 @@ for (const context of contexts) {
       groupRest($, context, value($, "value", context));
     containerRules[`_group_empty_${context}`] = ($) =>
       groupRest($, context, absent($, "value"));
-    // Bad source stands for the value. The root reading of the same group takes
-    // the token for its missing dictionary.
     containerRules[`_group_bad_${context}`] = ($) =>
       seq(optional($._missing_value), closing($, "parenthesis", context));
     containerRules[`group_${context}`] = ($) =>

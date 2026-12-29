@@ -8,21 +8,23 @@ const sources = [
   `https://www.unicode.org/Public/${version}/ucd/UnicodeData.txt`,
 ];
 
-async function readUcd(source) {
+async function readUcd(source, version) {
   const response = await fetch(source, { signal: AbortSignal.timeout(30_000) });
   if (!response.ok) throw new Error(`${source} returned ${response.status}`);
   const text = await response.text();
   const name = source.split("/").at(-1).slice(0, -4);
   if (name === "UnicodeData") {
+    const rows = text.trimEnd().split("\n");
     if (
-      !text.startsWith("0000;<control>;") ||
-      !text.includes("\n10FFFD;<Plane 16 Private Use, Last>;")
+      !rows[0].startsWith("0000;<control>;") ||
+      !rows.at(-1)?.startsWith("10FFFD;<Plane 16 Private Use, Last>;") ||
+      rows.some((row) => row.split(";").length !== 15)
     )
-      throw new Error(`Invalid UnicodeData from ${source}`);
-  } else if (
-    !text.startsWith(`# ${name}-${version}.txt`) ||
-    !/#\s*EOF$/.test(text.trimEnd())
-  )
+      throw new Error(`Invalid or incomplete UCD data from ${source}`);
+    return text;
+  }
+  const header = `# ${name}-${version}.txt`;
+  if (!text.startsWith(header) || !/#\s*EOF$/.test(text.trimEnd()))
     throw new Error(`Invalid or incomplete UCD data from ${source}`);
   return text;
 }
@@ -31,7 +33,9 @@ const check = process.argv[2] === "--check";
 if (process.argv.length !== (check ? 3 : 2))
   throw new Error("Usage: node scripts/generate-unicode.js [--check]");
 
-const [aliases, unicodeData] = await Promise.all(sources.map(readUcd));
+const [aliases, unicodeData] = await Promise.all(
+  sources.map((source) => readUcd(source, version)),
+);
 const properties = { B: [], S: [], WS: [], Zs: [] };
 const points = new Set();
 const names = new Map();

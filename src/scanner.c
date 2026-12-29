@@ -1368,8 +1368,6 @@ static size_t nested_string(const FieldStack *stack) {
   return size;
 }
 
-// Ends the literal around the current frame, and the field unless that literal
-// is inside it.
 static bool close_literal(FieldStack *stack) {
   const size_t size = nested_string(stack);
   if (size) stack->size = size - 1;
@@ -1540,7 +1538,6 @@ typedef struct {
   bool eof;
   bool escaped;
   FieldEnd end;
-  // Where the outer literal can close after the last ' and the last ".
   FieldEnd closings[2];
 } FieldInput;
 
@@ -1586,7 +1583,6 @@ read_field_body(FieldStack *stack, FieldInput *input, const Literal *outer) {
       if (closes && frame->literal.quote != outer->quote) {
         if (consume_closing(lexer, outer) && !other->length) *other = start;
       } else if (!read_field_text(stack, lexer)) {
-        // A line break shows that the innermost string is unclosed.
         const FieldEnd end = input->closings[frame->literal.quote == '"'];
         if (nested_string(stack) && end.length) input->end = end;
         break;
