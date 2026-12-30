@@ -648,6 +648,132 @@ test("invalid bytes between a sign and its operand stay in the unary expression"
   }
 });
 
+test("signs around an invalid byte share one operand that only the last sign can lack", () => {
+  const root = "non_dictionary_root";
+  const cases = [];
+  for (const { byte, reason } of [
+    { byte: 0, reason: "invalid_character" },
+    { byte: 0xff, reason: "invalid_encoding" },
+  ]) {
+    for (const { before, after, type, parts, reasons } of [
+      {
+        before: "{'k':[+",
+        after: "-1]}",
+        type: "integer",
+        parts: ["-", "decimal_digits"],
+        reasons: [reason],
+      },
+      {
+        before: "{'k':[+",
+        after: "+1]}",
+        type: "integer",
+        parts: ["+", "decimal_digits"],
+        reasons: [reason],
+      },
+      {
+        before: "{'k':[+",
+        after: "#c\n-1]}",
+        type: "integer",
+        parts: ["comment", "-", "decimal_digits"],
+        reasons: [reason],
+      },
+      {
+        before: "{'k':+",
+        after: "-True}",
+        type: "unary_expression",
+        parts: ["-", "boolean"],
+        reasons: [reason],
+      },
+      {
+        before: "{'k':+",
+        after: "-(1)}",
+        type: "unary_expression",
+        parts: ["-", "parenthesized_expression"],
+        reasons: [reason],
+      },
+      {
+        before: "{'k':+",
+        after: "-x}",
+        type: "unary_expression",
+        parts: ["-", "invalid_value"],
+        reasons: [reason, "invalid_value"],
+      },
+      {
+        before: "{'k':+",
+        after: "-}",
+        type: "integer",
+        parts: ["-", "missing_digits"],
+        reasons: [reason, "missing_digits"],
+      },
+      {
+        before: "{+",
+        after: "-1:2}",
+        type: "integer",
+        parts: ["-", "decimal_digits"],
+        reasons: ["non_string_key", reason],
+      },
+      {
+        before: "+",
+        after: " \\\n-1",
+        type: "integer",
+        parts: ["line_continuation", "-", "decimal_digits"],
+        reasons: [root, reason],
+      },
+      {
+        before: "+",
+        after: "-",
+        type: "integer",
+        parts: ["-", "missing_digits"],
+        reasons: [root, reason, "missing_digits"],
+      },
+      {
+        before: "+",
+        after: "\n-1",
+        type: "integer",
+        parts: [],
+        reasons: [root, reason, "extra_root_value"],
+      },
+    ]) {
+      cases.push({
+        source: Buffer.concat([
+          Buffer.from(before),
+          Buffer.from([byte]),
+          Buffer.from(after),
+        ]),
+        signed: [type, "+", reason, ...parts],
+        reasons,
+      });
+    }
+  }
+  for (const [index, tree] of parseMany(
+    cases.map(({ source }) => source),
+  ).entries()) {
+    const { source, signed, reasons } = cases[index];
+    const message = JSON.stringify(source.toString("latin1"));
+    const node = [...walk(tree)].find(
+      ({ children }) => children[0]?.type === "+",
+    );
+    assert.deepEqual(
+      [
+        node.type,
+        ...node.children.map((child) =>
+          child.type === "syntax_issue"
+            ? child.children[0].children[0].type
+            : child.type,
+        ),
+      ],
+      signed,
+      message,
+    );
+    assert.deepEqual(
+      issues(tree).map((issue) => issue.reason),
+      reasons,
+      message,
+    );
+    assert.equal(tree.hasError, false, message);
+  }
+});
+
 test("a sign followed by NUL respects logical lines and separate list elements", () => {
   const root = ["non_dictionary_root", "invalid_character"];
   const missingComma = ["invalid_character", "missing_comma"];

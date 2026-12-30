@@ -167,7 +167,8 @@ Out of range Unicode escape retains its recognized form
           issue: (syntax_issue
             (invalid_syntax
               (invalid_unicode_escape
-                (escape_sequence))))
+                (escape_sequence
+                  digits: (hexadecimal_digits)))))
           closing: (string_delimiter))))))
 
 ==================

@@ -801,7 +801,7 @@ test("regex faults have local reasons and preserve the following include pair", 
     ["(?-a:b)", "invalid_regex_group"],
     ["(?i-L:b)", "invalid_regex_group"],
     ["(?a-u:b)", "invalid_regex_group"],
-    ["(?P<name)", "invalid_regex_group"],
+    ["(?P<>a)", "invalid_regex_group"],
     ["(?()a|b)", "invalid_regex_group"],
     [String.raw`(?\)a)`, "invalid_regex_group"],
     [String.raw`(?i\\)`, "invalid_regex_group"],
@@ -824,6 +824,64 @@ test("regex faults have local reasons and preserve the following include pair", 
     assert.deepEqual(
       issues(tree).map(({ outcome, reason }) => [outcome, reason]),
       [["invalid_syntax", cases[i][1]]],
+      sources[i],
+    );
+  }
+});
+
+test("a group name extends to its own terminator across other delimiters", () => {
+  const cases = [
+    { pattern: "(?P<a)b>c)", owner: "named_capturing_group", name: "a)b" },
+    { pattern: "(?P<)>c)", owner: "named_capturing_group", name: ")" },
+    {
+      pattern: "(?P<a)(?P<b>c)",
+      owner: "named_capturing_group",
+      name: "a)(?P<b",
+    },
+    { pattern: "(?P=a>b)", owner: "named_backreference", name: "a>b" },
+    { pattern: "(?(a>b)c)", owner: "conditional_group", name: "a>b" },
+  ];
+  const sources = cases.map(
+    ({ pattern }) => `{'sources/': [['include', r'${pattern}']]}`,
+  );
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const { owner, name } = cases[i];
+    assert.deepEqual(issues(tree), [], sources[i]);
+    assert.deepEqual(
+      [...walk(tree)].flatMap((node) =>
+        node.children
+          .filter((child) => child.type === "group_name")
+          .map(({ start, end }) => [
+            node.type,
+            sources[i].slice(start[1], end[1]),
+          ]),
+      ),
+      [[owner, name]],
+      sources[i],
+    );
+  }
+});
+
+test("an unterminated group name covers the rest of the pattern", () => {
+  const cases = ["?P<a)b|c", "?P<a", "?P=a|b", "?(a|b"];
+  const prefix = "{'sources/': [['include', r'(";
+  const sources = cases.map(
+    (header) => `${prefix}${header}'], ['include', '.']]}`,
+  );
+  for (const [i, tree] of parseMany(sources).entries()) {
+    const start = prefix.length;
+    const end = start + cases[i].length;
+    assert.deepEqual(
+      issues(tree).map((issue) => [
+        issue.outcome,
+        issue.reason,
+        issue.start[1],
+        issue.end[1],
+      ]),
+      [
+        ["invalid_syntax", "invalid_regex_group", start, end],
+        ["invalid_syntax", "missing_regex_group_close", end, end],
+      ],
       sources[i],
     );
   }
@@ -945,6 +1003,7 @@ test("only repairable regex headers, escapes and ranges are incomplete at EOF", 
     [String.raw`'(?<\4`, group, "1a)"],
     [String.raw`'(?P\7`, group, "4name>.)"],
     [String.raw`'(?P<\51`, group, "0>.)"],
+    ["'(?P<name)", group, ">.)"],
     [String.raw`'(?i\5`, group, "1"],
     [String.raw`'(?-\15`, group, "1:a)"],
     [String.raw`'(?u\14`, group, "1)"],
@@ -1072,6 +1131,35 @@ test("a host line continuation between decoded units preserves the regex hierarc
       assert.ok(pattern, sources[i]);
       assert.deepEqual(shape(pattern), expected, sources[i]);
     }
+  }
+});
+
+test("a host line continuation in a pattern is an extra that queries find under its parent", () => {
+  const root = createParser().parse(
+    "{'sources/': [['include', 'a\\\n[\\\nb-\\\nc]\\\n*']]}",
+  ).rootNode;
+  for (const { parent, start } of [
+    { parent: "concatenation", start: 28 },
+    { parent: "character_class", start: 31 },
+    { parent: "class_range", start: 35 },
+    { parent: "repetition", start: 39 },
+  ]) {
+    const query = new Parser.Query(
+      language,
+      `(${parent} (escape_sequence) @continuation) @parent`,
+    );
+    const [match, ...others] = query.matches(root);
+    assert.deepEqual(others, [], parent);
+    const [owner, continuation] = match.captures.map(({ node }) => node);
+    assert.deepEqual(
+      [continuation.startIndex, continuation.text, continuation.isExtra],
+      [start, "\\\n", true],
+      parent,
+    );
+    const position = owner.children.findIndex(
+      ({ id }) => id === continuation.id,
+    );
+    assert.equal(owner.fieldNameForChild(position), undefined, parent);
   }
 });
 
@@ -3104,6 +3192,21 @@ test("bad source stands for an operand or a parenthesized value and a stray deli
     assert.deepEqual(
       issues(tree).map(({ reason }) => reason),
       cases[i].reasons,
+      sources[i],
+    );
+});
+
+test("a plus after bad source in an operand position is the next operator rather than a sign", () => {
+  const sources = ["1+@+2", "1+\0+2", "[1+@ + 2]"];
+  for (const [i, tree] of parseMany(sources).entries())
+    assert.deepEqual(
+      [...walk(tree)]
+        .filter(({ type }) => type === "binary_expression")
+        .map(({ children }) => children.map(({ type }) => type)),
+      [
+        ["binary_expression", "+", "integer"],
+        ["integer", "+", "syntax_issue"],
+      ],
       sources[i],
     );
 });

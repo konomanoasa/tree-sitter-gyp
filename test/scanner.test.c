@@ -87,6 +87,15 @@ take(Scanner *scanner, Input *source, enum Token expected, size_t end) {
   bool valid[TOKEN_COUNT] = {false};
   valid[expected] = true;
   valid[LAYOUT] = true;
+  if (expected == COMMENT_START) valid[LAYOUT_RUN_END] = true;
+  if (expected == FIELD_OPEN || expected == SPLIT_FIELD)
+    valid[ESCAPED_BRACE] = true;
+  if (
+    expected == BYTES_PREFIX ||
+    expected == TEMPLATE_PREFIX ||
+    expected == INVALID_PREFIX
+  )
+    valid[STRING_PREFIX] = true;
   do {
     source->position = source->end;
     refresh(source);
@@ -100,7 +109,7 @@ take(Scanner *scanner, Input *source, enum Token expected, size_t end) {
   char restored[TREE_SITTER_SERIALIZATION_BUFFER_SIZE] = {0};
   const unsigned length =
     tree_sitter_gyp_external_scanner_serialize(scanner, saved);
-  assert(length == 9 + (scanner->field_remaining ? sizeof(uint32_t) : 0));
+  assert(length <= 8 + sizeof(uint32_t));
   tree_sitter_gyp_external_scanner_deserialize(scanner, NULL, 0);
   tree_sitter_gyp_external_scanner_deserialize(scanner, saved, length);
   assert(
@@ -118,9 +127,8 @@ static void raw_quote_protection_survives_serialization(void) {
   take(scanner, &source, STRING_START, 2);
   take(scanner, &source, STRING_CONTENT, 5);
   take(scanner, &source, STRING_END, 6);
-  char state[9];
-  assert(tree_sitter_gyp_external_scanner_serialize(scanner, state) == 9);
-  assert(memcmp(state, "\0\0\0\0", 4) == 0);
+  char state[8];
+  assert(tree_sitter_gyp_external_scanner_serialize(scanner, state) == 0);
   tree_sitter_gyp_external_scanner_destroy(scanner);
 }
 
@@ -240,9 +248,8 @@ static void incomplete_escape_and_zero_width_close_clear_state(void) {
   take(scanner, &source, STRING_START, 1);
   take(scanner, &source, INCOMPLETE_ESCAPE, 3);
   take(scanner, &source, EOF_STRING_CLOSE, 3);
-  char state[9];
-  tree_sitter_gyp_external_scanner_serialize(scanner, state);
-  assert(memcmp(state, "\0\0\0\0", 4) == 0);
+  char state[8];
+  assert(tree_sitter_gyp_external_scanner_serialize(scanner, state) == 0);
   tree_sitter_gyp_external_scanner_destroy(scanner);
 }
 
@@ -274,10 +281,12 @@ static void comment_ends_before_crlf_and_releases_state(void) {
   Input source = input(text, sizeof(text) / sizeof(text[0]));
   void *scanner = tree_sitter_gyp_external_scanner_create();
   assert(scanner);
+  take(scanner, &source, LAYOUT_RUN_START, 0);
   take(scanner, &source, COMMENT_START, 1);
   take(scanner, &source, COMMENT_CONTENT, 2);
   take(scanner, &source, COMMENT_END, 2);
-  char state[9];
+  take(scanner, &source, LAYOUT_RUN_END, 2);
+  char state[8];
   tree_sitter_gyp_external_scanner_serialize(scanner, state);
   assert(memcmp(state, "\0\0\0\0", 4) == 0);
   tree_sitter_gyp_external_scanner_destroy(scanner);
@@ -320,7 +329,7 @@ static void error_recovery_and_absent_payload_do_not_read_input(void) {
   assert(!tree_sitter_gyp_external_scanner_scan(scanner, &source.lexer, valid));
   assert(source.position == 0);
   assert(!tree_sitter_gyp_external_scanner_scan(NULL, &source.lexer, valid));
-  char state[9];
+  char state[8];
   assert(tree_sitter_gyp_external_scanner_serialize(NULL, state) == 0);
   tree_sitter_gyp_external_scanner_deserialize(NULL, NULL, 0);
   tree_sitter_gyp_external_scanner_destroy(NULL);
@@ -340,7 +349,10 @@ static void failed_allocations_yield_no_token_and_leave_no_memory(void) {
     if (scanner)
       scanner->literal = (Literal){.quote = '\'', .mode = STRING_FORMAT};
     Input source = input(text, length);
-    const bool valid[TOKEN_COUNT] = {[FIELD_OPEN] = true};
+    const bool valid[TOKEN_COUNT] = {
+      [FIELD_OPEN] = true,
+      [ESCAPED_BRACE] = true
+    };
     assert(
       tree_sitter_gyp_external_scanner_scan(scanner, &source.lexer, valid) ==
       (available == ALLOCATIONS)
@@ -471,8 +483,9 @@ static void adjacent_continuations_bound_repeated_lookahead(void) {
     const enum Token expected = i % 2 == 0 ? LINE_CONTINUATION_START
       : i + 1 < 2 * COUNT                  ? LINE_CONTINUATION_END
                                            : TERMINAL_CONTINUATION_NEWLINE;
-    bool valid[TOKEN_COUNT] = {[LINE_CONTINUATION_END] = i % 2 != 0};
+    bool valid[TOKEN_COUNT] = {false};
     valid[expected] = true;
+    valid[i % 2 == 0 ? LAYOUT_RUN_END : LINE_CONTINUATION_END] = true;
     assert(
       tree_sitter_gyp_external_scanner_scan(&scanner, &source.lexer, valid)
     );
@@ -482,6 +495,30 @@ static void adjacent_continuations_bound_repeated_lookahead(void) {
     refresh(&source);
   }
   assert(scanned <= 4 * COUNT);
+}
+
+static void characters_of_grammar_tokens_are_not_looked_past(void) {
+  const struct {
+    const char *text;
+    Literal literal;
+  } cases[] = {
+    {"{(}\\N{(}'", {.quote = '\'', .mode = STRING_FORMAT}},
+    {"a_b_c", {0}},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+    int32_t text[16];
+    const size_t length = strlen(cases[i].text);
+    assert(length <= sizeof(text) / sizeof(*text));
+    for (size_t j = 0; j < length; j++) text[j] = cases[i].text[j];
+    Input source = input(text, length);
+    Scanner scanner = {.literal = cases[i].literal};
+    bool valid[TOKEN_COUNT] = {false};
+    valid[LAYOUT] = valid[LAYOUT_RUN_START] = true;
+    assert(
+      !tree_sitter_gyp_external_scanner_scan(&scanner, &source.lexer, valid)
+    );
+    assert(source.position == 0);
+  }
 }
 
 static void
@@ -536,7 +573,8 @@ int main(void) {
   nested_commands_share_lookahead_to_the_first_close_or_lf();
   inner_parentheses_are_saved_and_restored_around_an_expansion();
   adjacent_continuations_bound_repeated_lookahead();
+  characters_of_grammar_tokens_are_not_looked_past();
   regex_range_endpoint_kind_and_host_extent_survive_serialization();
-  puts("20 scanner tests passed");
+  puts("21 scanner tests passed");
   return 0;
 }

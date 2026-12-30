@@ -91,6 +91,31 @@ test("field lookups return the first direct child with the field but no descenda
   }
 });
 
+test("a lookup by byte finds the first child ending after it across layout, comments and continuations", () => {
+  const parser = createParser();
+  for (const source of [
+    "[1 ]",
+    "{'a': 1 , 'b' : 2 }",
+    "@ \n{} @ \n",
+    "{} #a\n \n #b\n",
+    "[1 #a\n #b\n , 2 \\\n \\\n ]",
+    "[f'''{ #a\n #b\n a #c\n \\\n }''']",
+  ]) {
+    const nodes = [parser.parse(source).rootNode];
+    for (const node of nodes) {
+      nodes.push(...node.children);
+      for (let index = node.startIndex; index < node.endIndex; index++) {
+        const message = `${node.type} at ${index} in ${JSON.stringify(source)}`;
+        const expected = node.children.find((child) => child.endIndex > index);
+        assert.equal(node.firstChildForIndex(index)?.id, expected?.id, message);
+        const cursor = node.walk();
+        cursor.gotoFirstChildForIndex(index);
+        assert.equal(cursor.currentNode.id, (expected ?? node).id, message);
+      }
+    }
+  }
+});
+
 test("issues are directly owned, share their classification range and retain ordered children", () => {
   const tree = parse("{'a' 1, 'b': [2 3}, 'c': '\\x1'}");
   for (const node of walk(tree)) {

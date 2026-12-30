@@ -123,6 +123,7 @@ const patternTokens = ($) => [
     "flag_set",
     "verbose_whitespace",
     "decimal_digits",
+    "escape_sequence",
   ].map((name) => $[name]),
   ...[...Object.keys(groups), ...specialGroups].map(
     (name) => $[`_rx_open_${name}`],
@@ -146,7 +147,6 @@ const patternTokens = ($) => [
     "range",
     "angle_name",
     "comment_text",
-    "continuation",
     "exact",
     "interval",
   ].map((name) => $[`_rx_${name}`]),
@@ -332,11 +332,12 @@ const member = ($, name) =>
     ),
   );
 
-const delimiters = { dictionary: "}", list: "]", parenthesis: ")" };
-const containers = Object.keys(delimiters);
+const openings = { dictionary: "{", list: "[", parenthesis: "(" };
+const closings = { dictionary: "}", list: "]", parenthesis: ")" };
+const containers = Object.keys(closings);
 const strays = {
   ...Object.fromEntries(
-    containers.map((kind) => [`stray_${kind}_close`, delimiters[kind]]),
+    containers.map((kind) => [`stray_${kind}_close`, closings[kind]]),
   ),
   stray_comma: ",",
   stray_colon: ":",
@@ -398,7 +399,7 @@ const structuralIssues = {
   },
   invalid_unicode_escape: {
     reason: "invalid_unicode_escape",
-    body: ($) => alias($._invalid_unicode_escape, $.escape_sequence),
+    body: ($) => alias($.invalid_split_escape, $.escape_sequence),
   },
   ...Object.fromEntries(
     rootContexts.map((context) => [
@@ -475,12 +476,11 @@ const issueRules = Object.fromEntries([
 const invalidValue = ($) => violated($, "value");
 const value = ($, name, context) =>
   choice(field(name, $[`_value_${context}`]), invalidValue($));
-const joined = ($, kind, context, body) =>
-  context === "root" ? seq($[`_join_${kind}`], body, $._join_end) : body;
+const joined = ($, context, body) =>
+  context === "root" ? seq(body, $._join_end) : body;
 const container = ($, kind, context, name) =>
   joined(
     $,
-    kind,
     context,
     labeled(name, alias($[`${kind}_${nestedContext(context, kind)}`], $[kind])),
   );
@@ -489,7 +489,6 @@ const addition = ($, context) =>
 const group = ($, context, name) => {
   const body = joined(
     $,
-    "parenthesis",
     context,
     labeled(
       name,
@@ -503,12 +502,16 @@ const group = ($, context, name) => {
     ? seq(body, $._operand_group_end)
     : body;
 };
+const hexadecimalEscape = ($, introducer, marker, digits) =>
+  seq(
+    alias(introducer, marker),
+    field("digits", alias(token.immediate(digits), $.hexadecimal_digits)),
+  );
 const unary = ($, context) => alias($[`unary_${context}`], $.unary_expression);
 const signs = () => repeat1(field("sign", choice("+", "-")));
 const unaryRule = ($, ...groups) =>
   seq(
-    signs(),
-    repeat(badCharacter($)),
+    $._signs,
     choice(field("operand", $.boolean), ...groups, invalidValue($)),
   );
 const additionTail = ($, right) => {
@@ -522,9 +525,16 @@ const additionTail = ($, right) => {
     ),
   );
 };
+// Only a container of its own context can be the root value.
+const opening = ($, kind, context) => {
+  const nested =
+    kind === "list" ? alias($._list_open, openings.list) : openings[kind];
+  const root = alias($[`_root_${kind}_open`], openings[kind]);
+  return field("opening", context === kind ? choice(nested, root) : nested);
+};
 const closing = ($, kind, context) =>
   choice(
-    field("closing", delimiters[kind]),
+    field("closing", closings[kind]),
     issue($, `eof_${kind}_close`),
     ...(context !== kind || kind === "parenthesis"
       ? [issue($, `missing_${kind}_close`)]
@@ -538,7 +548,7 @@ const stray = ($, context) =>
     ...(context === "parenthesis" ? ["stray_comma", "stray_colon"] : []),
   ].map((name) => issue($, name));
 const sequence = (opening, leading, segment, closing) =>
-  seq(field("opening", opening), repeat(choice(leading, segment)), closing);
+  seq(opening, repeat(choice(leading, segment)), closing);
 const segment = ($, item, trailing, separator) =>
   seq(
     item,
@@ -550,14 +560,14 @@ const groupRest = ($, context, content) =>
   seq(
     content,
     choice(
-      field("closing", delimiters.parenthesis),
+      field("closing", closings.parenthesis),
       $[`_group_recovery_${context}`],
     ),
   );
 const groupRule = ($, context, rest, restAfterBad = rest) => {
   const leading = stray($, context);
   return seq(
-    field("opening", "("),
+    opening($, "parenthesis", context),
     ...(leading.length ? [repeat(choice(...leading))] : []),
     choice(
       rest,
@@ -663,7 +673,7 @@ for (const context of contextsFor("dictionary")) {
     );
   containerRules[`dictionary_${context}`] = ($) =>
     sequence(
-      "{",
+      opening($, "dictionary", context),
       choice(
         issue($, "unexpected_comma"),
         prec.right($._bad_run),
@@ -739,7 +749,7 @@ for (const context of contextsFor("dictionary")) {
 for (const context of contextsFor("list")) {
   const list = ($, kind, end) =>
     sequence(
-      alias($._list_open, "["),
+      opening($, "list", context),
       choice(
         issue($, "unexpected_comma", "unexpected_colon"),
         $._bad_source,
@@ -926,7 +936,7 @@ export default grammar({
     $._layout_run,
     $.comment,
     $.line_continuation,
-    $._pattern_continuation,
+    $.escape_sequence,
   ],
 
   externals: ($) => [
@@ -957,7 +967,9 @@ export default grammar({
     $._string_name_error,
     $.escaped_brace,
     $.escape_fragment,
-    $._layout_gap,
+    $._layout_run_start,
+    $._layout_run_next,
+    $._layout_run_gap,
     $._layout_run_end,
     $._comment_start,
     $.comment_content,
@@ -988,11 +1000,12 @@ export default grammar({
     ...Object.keys(strays).map((name) => $[`_${name}`]),
     $._colon,
     $._layout,
+    $._first_line,
     $._root_begin,
     $._root_end,
     $._root_group_end,
     $._operand_group_end,
-    ...containers.map((kind) => $[`_join_${kind}`]),
+    ...containers.map((kind) => $[`_root_${kind}_open`]),
     $._join_end,
     $._terminal_continuation_newline,
     $._dictionary_bad_run,
@@ -1017,6 +1030,7 @@ export default grammar({
   rules: {
     source_file: ($) =>
       seq(
+        optional($._first_line),
         repeat($._root_junk),
         choice(
           seq($._root_begin, $._root_value_root, $._root_end),
@@ -1047,7 +1061,6 @@ export default grammar({
             seq(
               joined(
                 $,
-                "parenthesis",
                 context,
                 groupRule($, "parenthesis", $._root_group_rest),
               ),
@@ -1119,26 +1132,16 @@ export default grammar({
         stringEnd($),
       ),
     _escape: ($) =>
-      choice(alias($._simple_escape, $.escape_sequence), $.escape_sequence),
-    escape_sequence: ($) =>
+      alias(choice($._simple_escape, $.split_escape), $.escape_sequence),
+    split_escape: ($) =>
       choice(
         seq(
           alias($._string_octal, "\\"),
           field("digits", alias(token.immediate(/[0-7]{1,3}/), $.octal_digits)),
         ),
-        ...[
-          { name: "x", marker: "\\x", digits: /[0-9A-Fa-f]{2}/ },
-          { name: "u", marker: "\\u", digits: /[0-9A-Fa-f]{4}/ },
-          { name: "upper_u", marker: "\\U", digits: /[0-9A-Fa-f]{8}/ },
-        ].map(({ name, marker, digits }) =>
-          seq(
-            alias($[`_string_${name}`], marker),
-            field(
-              "digits",
-              alias(token.immediate(digits), $.hexadecimal_digits),
-            ),
-          ),
-        ),
+        hexadecimalEscape($, $._string_x, "\\x", /[0-9A-Fa-f]{2}/),
+        hexadecimalEscape($, $._string_u, "\\u", /[0-9A-Fa-f]{4}/),
+        hexadecimalEscape($, $._string_upper_u, "\\U", /[0-9A-Fa-f]{8}/),
         seq(
           $._string_named_escape,
           token.immediate("\\N"),
@@ -1147,7 +1150,8 @@ export default grammar({
           field("closing", token.immediate("}")),
         ),
       ),
-    _pattern_continuation: ($) => alias($._rx_continuation, $.escape_sequence),
+    invalid_split_escape: ($) =>
+      hexadecimalEscape($, $._invalid_unicode_escape, "\\U", /[0-9A-Fa-f]{8}/),
     pattern: ($) =>
       choice(
         rootBody($, false),
@@ -1385,18 +1389,14 @@ export default grammar({
       ),
     integer: ($) =>
       choice(
-        $._integer_literal,
-        seq(
-          signs(),
-          choice(
-            $._integer_literal,
-            prec.right(
-              seq(repeat1(badCharacter($)), optional($._integer_literal)),
-            ),
-            absent($, "digits"),
-          ),
-        ),
+        seq(optional($._signs), $._integer_literal),
+        seq($._open_signs, absent($, "digits")),
+        $._damaged_signs,
       ),
+    _damaged_signs: ($) =>
+      repeat1(prec.right(seq(signs(), repeat1(badCharacter($))))),
+    _open_signs: ($) => seq(optional($._damaged_signs), signs()),
+    _signs: ($) => choice($._open_signs, $._damaged_signs),
     _integer_literal: ($) =>
       choice(
         seq($._integer_start, $._integer_body, $._integer_end),
@@ -1416,7 +1416,17 @@ export default grammar({
       ]),
     ),
     _layout_run: ($) =>
-      seq($._layout_gap, repeat($._layout_gap), $._layout_run_end),
+      seq(
+        $._layout_run_start,
+        optional(
+          seq(
+            $._layout_run_next,
+            repeat(seq($._layout_run_gap, $._layout_run_next)),
+            $._layout_run_gap,
+          ),
+        ),
+        $._layout_run_end,
+      ),
     comment: ($) =>
       seq(
         alias($._comment_start, "#"),

@@ -916,6 +916,7 @@
   {
     "type": "escape_sequence",
     "named": true,
+    "extra": true,
     "fields": {
       "closing": {
         "multiple": false,

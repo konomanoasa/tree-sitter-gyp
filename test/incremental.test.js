@@ -839,6 +839,79 @@ test("fixed insertion and removal histories across every token boundary match fr
   }
 });
 
+test("an edit directly before comments, continuations or the root value reuses most of them", () => {
+  const parser = createParser();
+  const count = 1000;
+  const at = (text) => {
+    const lines = text.split("\n");
+    return { row: lines.length - 1, column: lines[lines.length - 1].length };
+  };
+  for (const { head, remove = "", insert = "", rest } of [
+    { head: "{'a': 1", insert: ",", rest: `${" \\\n".repeat(count)}}` },
+    { head: "{'a': 1", insert: ",", rest: `${" #c\n".repeat(count)}}` },
+    { head: "[1", insert: "x", rest: `${"#c\n".repeat(count)}, 2]` },
+    { head: "", insert: " ", rest: `{${"'a': 1, ".repeat(count)}}` },
+    { head: "#c\n", insert: "\n", rest: `{${"'a': 1, ".repeat(count)}}` },
+    { head: "#c\n", insert: "#c\n", rest: `[${"1, ".repeat(count)}]` },
+    { head: "\n", insert: "\n", rest: `({${"'a': 1, ".repeat(count)}})` },
+    { head: "\n", insert: " ", rest: `{${"'a': 1, ".repeat(count)}}` },
+    { head: "", insert: "\\\n", rest: `{${"'a': 1, ".repeat(count)}}` },
+    { head: "#c\n", insert: "\\\n", rest: `[${"1, ".repeat(count)}]` },
+    { head: "", remove: "#c\n", rest: `{${"'a': 1, ".repeat(count)}}` },
+    { head: "", remove: "\n", rest: `'x'${" 'a'".repeat(count)}` },
+  ]) {
+    const old = parser.parse(head + remove + rest);
+    old.edit({
+      startIndex: head.length,
+      oldEndIndex: head.length + remove.length,
+      newEndIndex: head.length + insert.length,
+      startPosition: at(head),
+      oldEndPosition: at(head + remove),
+      newEndPosition: at(head + insert),
+    });
+    const [fresh, edited] = [null, old].map((tree) => {
+      let callbacks = 0;
+      const { rootNode } = parser.parse(head + insert + rest, tree, {
+        progressCallback: () => {
+          callbacks++;
+          return false;
+        },
+      });
+      return { tree: snapshot(rootNode), callbacks };
+    });
+    const message = JSON.stringify([head, remove, insert, rest.slice(0, 10)]);
+    assert.deepEqual(edited.tree, fresh.tree, message);
+    assert.ok(
+      2 * edited.callbacks < fresh.callbacks,
+      `${message}: ${edited.callbacks} of ${fresh.callbacks} callbacks`,
+    );
+  }
+});
+
+function assertResumes(parser, source, context) {
+  let callbacks = 0;
+  const whole = parser.parse(source, null, {
+    progressCallback: () => {
+      callbacks++;
+      return false;
+    },
+  });
+  const expected = snapshot(whole.rootNode);
+  for (let stop = 1; stop <= callbacks; stop++) {
+    let calls = 0;
+    const options = { progressCallback: () => ++calls === stop };
+    const message = `${context}, stop ${stop}`;
+    assert.equal(parser.parse(source, null, options), null, message);
+    assert.equal(calls, stop, message);
+    assert.deepEqual(
+      snapshot(parser.parse(source).rootNode),
+      expected,
+      message,
+    );
+  }
+  return callbacks;
+}
+
 test("a parse stopped at any step resumes with the tree of an uninterrupted parse", () => {
   const parser = createParser();
   for (const source of [
@@ -848,19 +921,13 @@ test("a parse stopped at any step resumes with the tree of an uninterrupted pars
     "[+\0Tr",
   ]) {
     let stops = 0;
-    // Each leading newline shifts the 100-step callback by one step.
-    for (let newlines = 0; newlines < 100; newlines += 1) {
-      const shifted = "\n".repeat(newlines) + source;
-      if (parser.parse(shifted, null, { progressCallback: () => true }))
-        continue;
-      stops += 1;
-      const resumed = snapshot(parser.parse(shifted).rootNode);
-      assert.deepEqual(
-        resumed,
-        snapshot(parser.parse(shifted).rootNode),
-        `${JSON.stringify(source)} after ${newlines} newlines`,
+    // The callbacks are 100 steps apart. The steps of a comment are coprime to that.
+    for (let comments = 0; comments < 100; comments++)
+      stops += assertResumes(
+        parser,
+        "#c\n".repeat(comments) + source,
+        `${JSON.stringify(source)} after ${comments} comments`,
       );
-    }
     assert.ok(stops > 0, JSON.stringify(source));
   }
 });
@@ -877,31 +944,13 @@ test("resuming at each progress callback preserves fields and ranges in repeated
     ["{'a': f'{1", "\x001", "}'}"],
     ["{'sources/': [['include', r'[a", "\\q-a", "]']]}"],
   ]) {
-    let interrupted = false;
-    for (let count = minRepetitions; count <= maxRepetitions; count++) {
-      const source = head + part.repeat(count) + tail;
-      let callbacks = 0;
-      const whole = parser.parse(source, null, {
-        progressCallback: () => {
-          callbacks++;
-          return false;
-        },
-      });
-      const expected = snapshot(whole.rootNode);
-      for (let stop = 1; stop <= callbacks; stop++) {
-        let calls = 0;
-        const options = { progressCallback: () => ++calls === stop };
-        const context = `${JSON.stringify(part)} x ${count}, stop ${stop}`;
-        assert.equal(parser.parse(source, null, options), null, context);
-        assert.equal(calls, stop, context);
-        interrupted = true;
-        assert.deepEqual(
-          snapshot(parser.parse(source).rootNode),
-          expected,
-          context,
-        );
-      }
-    }
-    assert.ok(interrupted, JSON.stringify(part));
+    let stops = 0;
+    for (let count = minRepetitions; count <= maxRepetitions; count++)
+      stops += assertResumes(
+        parser,
+        head + part.repeat(count) + tail,
+        `${JSON.stringify(part)} x ${count}`,
+      );
+    assert.ok(stops > 0, JSON.stringify(part));
   }
 });
