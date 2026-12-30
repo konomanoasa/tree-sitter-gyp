@@ -117,6 +117,16 @@ const histories = [
     ],
   },
   {
+    name: "a phase or modifier edit switches a file list between a filter pattern and an expansion",
+    source: "{'sources/': [['include', '^|tag(out)']]}",
+    edits: [
+      { byte: 27, deleteBytes: 1, insert: "<" },
+      { byte: 30, deleteBytes: 1, insert: "+" },
+      { byte: 30, deleteBytes: 1, insert: "-" },
+      { byte: 27, deleteBytes: 1, insert: "^" },
+    ],
+  },
+  {
     name: "source filter keys, actions and later elements reclassify the preceding literal",
     source: "{'sources/': [['exclude', r'a'], ['include', '.']]}",
     edits: [
@@ -141,6 +151,19 @@ const histories = [
       { byte: 8, deleteBytes: 0, insert: "@" },
       { byte: 6, deleteBytes: 1, insert: "^" },
       { byte: 6, deleteBytes: 1, insert: "" },
+    ],
+  },
+  {
+    name: "changing the outer marker, modifier or close preserves a nested expansion",
+    source: "{'k':'<|tag(out >(x))'}",
+    edits: [
+      { byte: 20, deleteBytes: 1, insert: "" },
+      { byte: 20, deleteBytes: 0, insert: ")" },
+      { byte: 8, deleteBytes: 0, insert: "@" },
+      { byte: 7, deleteBytes: 1, insert: "!" },
+      { byte: 7, deleteBytes: 1, insert: "" },
+      { byte: 8, deleteBytes: 3, insert: "" },
+      { byte: 8, deleteBytes: 0, insert: "my.tag-2" },
     ],
   },
   {
@@ -916,12 +939,13 @@ test("a parse stopped at any step resumes with the tree of an uninterrupted pars
   const parser = createParser();
   for (const source of [
     "{'sources/': [['include', '[0-]']]}",
+    "{'k':'<|tag(a(b<!@cmd(>m(x)))c)'}",
     "+\0Tr",
     "(+\0Tr",
     "[+\0Tr",
   ]) {
     let stops = 0;
-    // The callbacks are 100 steps apart. The steps of a comment are coprime to that.
+    // A comment's step count is coprime to the 100-step callback interval.
     for (let comments = 0; comments < 100; comments++)
       stops += assertResumes(
         parser,

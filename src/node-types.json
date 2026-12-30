@@ -437,6 +437,10 @@
             "named": true
           },
           {
+            "type": "file_list_expansion",
+            "named": true
+          },
+          {
             "type": "string_content",
             "named": true
           },
@@ -453,6 +457,16 @@
           {
             "type": "@",
             "named": false
+          }
+        ]
+      },
+      "modifier": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "expansion_modifier",
+            "named": true
           }
         ]
       },
@@ -1051,6 +1065,100 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "file_list_expansion",
+    "named": true,
+    "fields": {
+      "closing": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": ")",
+            "named": false
+          }
+        ]
+      },
+      "content": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "command_expansion",
+            "named": true
+          },
+          {
+            "type": "escape_sequence",
+            "named": true
+          },
+          {
+            "type": "escaped_brace",
+            "named": true
+          },
+          {
+            "type": "file_list_expansion",
+            "named": true
+          },
+          {
+            "type": "string_content",
+            "named": true
+          },
+          {
+            "type": "variable_expansion",
+            "named": true
+          }
+        ]
+      },
+      "file_list": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "|",
+            "named": false
+          }
+        ]
+      },
+      "modifier": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "expansion_modifier",
+            "named": true
+          }
+        ]
+      },
+      "opening": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "(",
+            "named": false
+          }
+        ]
+      },
+      "phase": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "<",
+            "named": false
+          },
+          {
+            "type": ">",
+            "named": false
+          },
+          {
+            "type": "^",
+            "named": false
+          }
+        ]
+      }
     }
   },
   {
@@ -2688,6 +2796,10 @@
             "named": true
           },
           {
+            "type": "file_list_expansion",
+            "named": true
+          },
+          {
             "type": "format_field",
             "named": true
           },
@@ -2850,6 +2962,16 @@
           }
         ]
       },
+      "modifier": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "expansion_modifier",
+            "named": true
+          }
+        ]
+      },
       "name": {
         "multiple": false,
         "required": false,
@@ -2918,6 +3040,10 @@
         },
         {
           "type": "escaped_brace",
+          "named": true
+        },
+        {
+          "type": "file_list_expansion",
           "named": true
         },
         {
@@ -3135,6 +3261,10 @@
   },
   {
     "type": "escaped_brace",
+    "named": true
+  },
+  {
+    "type": "expansion_modifier",
     "named": true
   },
   {

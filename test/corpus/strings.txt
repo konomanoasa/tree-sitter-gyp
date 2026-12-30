@@ -619,6 +619,51 @@ A command keeps inner parentheses in the text on both sides of a nested expansio
 0:24 - 0:25       "}"
 
 ==================
+A file list keeps modifiers and nested expansions in source order
+:cst
+==================
+{'': '<|tag(out <@m(x) ^!cmd(y))'}
+---
+
+0:0  - 0:34   source_file
+0:0  - 0:34     body: dictionary
+0:0  - 0:1        "{"
+0:1  - 0:33       entry: entry
+0:1  - 0:3          key: string
+0:1  - 0:3            literal: string_literal
+0:1  - 0:2              opening: string_delimiter `'`
+0:2  - 0:3              closing: string_delimiter `'`
+0:3  - 0:4          ":"
+0:5  - 0:33         value: string
+0:5  - 0:33           literal: string_literal
+0:5  - 0:6              opening: string_delimiter `'`
+0:6  - 0:32             content: file_list_expansion
+0:6  - 0:7                "<"
+0:7  - 0:8                "|"
+0:8  - 0:11               modifier: expansion_modifier `tag`
+0:11 - 0:12               "("
+0:12 - 0:16               content: string_content `out `
+0:16 - 0:22               content: variable_expansion
+0:16 - 0:17                 "<"
+0:17 - 0:18                 "@"
+0:18 - 0:19                 modifier: expansion_modifier `m`
+0:19 - 0:20                 "("
+0:20 - 0:21                 name: variable_name
+0:20 - 0:21                   string_content `x`
+0:21 - 0:22                 ")"
+0:22 - 0:23               content: string_content ` `
+0:23 - 0:31               content: command_expansion
+0:23 - 0:24                 "^"
+0:24 - 0:25                 "!"
+0:25 - 0:28                 modifier: expansion_modifier `cmd`
+0:28 - 0:29                 "("
+0:29 - 0:30                 content: string_content `y`
+0:30 - 0:31                 ")"
+0:31 - 0:32               ")"
+0:32 - 0:33             closing: string_delimiter `'`
+0:33 - 0:34       "}"
+
+==================
 A raw variable name owns nested expansions after a backslash
 :cst
 ==================

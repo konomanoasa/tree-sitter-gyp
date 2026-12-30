@@ -64,7 +64,10 @@
 (numeric_backreference
   "\\" @string.special.symbol)
 
-(flag_set) @keyword.modifier
+[
+  (flag_set)
+  (expansion_modifier)
+] @keyword.modifier
 
 (boolean) @boolean
 
@@ -99,7 +102,6 @@
   (end_anchor)
   (anchor_escape)
   (word_boundary_escape)
-  "|"
   "^"
   "-"
   "*"
@@ -109,6 +111,12 @@
   "<="
   "<!"
 ] @operator
+
+(alternation
+  "|" @operator)
+
+(conditional_group
+  "|" @operator)
 
 (quantifier
   "?" @operator)
@@ -167,6 +175,13 @@
 
 (command_expansion
   [
+    "("
+    ")"
+  ] @punctuation.special)
+
+(file_list_expansion
+  [
+    "|"
     "("
     ")"
   ] @punctuation.special)

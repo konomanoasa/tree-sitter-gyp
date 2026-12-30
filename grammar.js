@@ -525,7 +525,6 @@ const additionTail = ($, right) => {
     ),
   );
 };
-// Only a container of its own context can be the root value.
 const opening = ($, kind, context) => {
   const nested =
     kind === "list" ? alias($._list_open, openings.list) : openings[kind];
@@ -819,17 +818,28 @@ const continuationNewline = ($) =>
     ),
   );
 
-const expansionPhase = ($) =>
-  field(
-    "phase",
-    choice(alias($._early, "<"), alias($._late, ">"), alias($._latelate, "^")),
-  );
-const expansionParenthesis = ($) =>
+const expansionTypes = ($) => [
+  $.variable_expansion,
+  $.command_expansion,
+  $.file_list_expansion,
+];
+const listMarker = ($) => optional(field("list", alias($._list_marker, "@")));
+const expansionRule = ($, body, ...markers) =>
   seq(
-    optional(field("list", alias($._list_marker, "@"))),
+    field(
+      "phase",
+      choice(
+        alias($._early, "<"),
+        alias($._late, ">"),
+        alias($._latelate, "^"),
+      ),
+    ),
+    ...markers,
+    optional(field("modifier", $.expansion_modifier)),
     field("opening", alias($._expansion_open, "(")),
+    optional(body),
+    field("closing", alias($._expansion_close, ")")),
   );
-const expansionClose = ($) => field("closing", alias($._expansion_close, ")"));
 const savedDepth = ($, body) =>
   ["zero", "one"].map((digit) =>
     seq($[`_save_${digit}`], optional(body), $[`_restore_${digit}`]),
@@ -1015,6 +1025,8 @@ export default grammar({
     $._latelate,
     $._command_marker,
     $._list_marker,
+    $._file_list_marker,
+    $.expansion_modifier,
     $._expansion_open,
     $._expansion_close,
     $._save_zero,
@@ -1333,15 +1345,8 @@ export default grammar({
           field("content", alias($._field_text, $.format_field_fragment)),
         ),
       ),
-    _value_body: ($) =>
-      stringBody($, $.variable_expansion, $.command_expansion),
-    variable_expansion: ($) =>
-      seq(
-        expansionPhase($),
-        expansionParenthesis($),
-        optional($._name_body),
-        expansionClose($),
-      ),
+    _value_body: ($) => stringBody($, ...expansionTypes($)),
+    variable_expansion: ($) => expansionRule($, $._name_body, listMarker($)),
     _name_body: ($) =>
       choice(
         alias($._leading_space, $.string_content),
@@ -1358,20 +1363,24 @@ export default grammar({
           alias($._name_content, $.string_content),
           $._escape,
           $.escaped_brace,
-          $.variable_expansion,
-          $.command_expansion,
+          ...expansionTypes($),
         ),
       ),
     _name_content: ($) => prec.right(repeat1($._name_text)),
     command_expansion: ($) =>
-      seq(
-        expansionPhase($),
+      expansionRule(
+        $,
+        $._expansion_body,
         field("command", alias($._command_marker, "!")),
-        expansionParenthesis($),
-        optional($._command_body),
-        expansionClose($),
+        listMarker($),
       ),
-    _command_body: ($) =>
+    file_list_expansion: ($) =>
+      expansionRule(
+        $,
+        $._expansion_body,
+        field("file_list", alias($._file_list_marker, "|")),
+      ),
+    _expansion_body: ($) =>
       choice(
         repeat1(
           field(
@@ -1380,12 +1389,11 @@ export default grammar({
               $.string_content,
               $._escape,
               $.escaped_brace,
-              $.variable_expansion,
-              $.command_expansion,
+              ...expansionTypes($),
             ),
           ),
         ),
-        ...savedDepth($, $._command_body),
+        ...savedDepth($, $._expansion_body),
       ),
     integer: ($) =>
       choice(

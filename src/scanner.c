@@ -312,7 +312,23 @@ static bool literal_word(
   return consume_quotes(lexer, delimiter, width) == width;
 }
 
-enum Marker { MARK_NONE, MARK_PHASE, MARK_COMMAND, MARK_LIST, MARK_SUFFIX };
+enum Marker { MARK_NONE, MARK_PHASE, MARK_COMMAND, MARK_SUFFIX };
+
+static bool modifier_character(int32_t c) {
+  return ascii_alpha(c) || digit(c) || c == '-' || c == '_' || c == '.';
+}
+
+static enum Marker extend_marker(enum Marker previous, int32_t c) {
+  if (previous == MARK_NONE) return MARK_NONE;
+  if (previous == MARK_PHASE && c == '!') return MARK_COMMAND;
+  if (
+    (previous == MARK_PHASE && c == '|') ||
+    ((previous == MARK_PHASE || previous == MARK_COMMAND) && c == '@') ||
+    modifier_character(c)
+  )
+    return MARK_SUFFIX;
+  return MARK_NONE;
+}
 
 static bool expansion_space(int32_t c) {
   for (
@@ -357,22 +373,8 @@ expansion_closes(ExpansionProbe *probe, int32_t source, int32_t value) {
       probe->line = LEADING;
     } else if (probe->pending) probe->pending++;
   } else if (c == ')' && probe->depth && --probe->depth == 0) return true;
-  if (c == '<' || c == '>') probe->marker = MARK_PHASE;
-  else if (c == '!' && previous == MARK_PHASE) probe->marker = MARK_COMMAND;
-  else if (c == '@' && (previous == MARK_PHASE || previous == MARK_COMMAND))
-    probe->marker = MARK_LIST;
-  else if (
-    probe->decoded &&
-    previous != MARK_NONE &&
-    ((previous == MARK_PHASE && c == '|') ||
-      ascii_alpha(c) ||
-      digit(c) ||
-      c == '-' ||
-      c == '_' ||
-      c == '.')
-  )
-    probe->marker = MARK_SUFFIX;
-  else probe->marker = MARK_NONE;
+  probe->marker =
+    c == '<' || c == '>' ? MARK_PHASE : extend_marker(previous, c);
   return false;
 }
 
@@ -1802,9 +1804,12 @@ static enum Token read_opening(TSLexer *lexer) {
   const int32_t first = lexer->lookahead;
   advance(lexer);
   lexer->mark_end(lexer);
-  if (lexer->lookahead == '!') advance(lexer);
-  if (lexer->lookahead == '@') advance(lexer);
-  if (lexer->lookahead != '(') return STRING_CONTENT;
+  enum Marker marker = MARK_PHASE;
+  while (lexer->lookahead != '(') {
+    marker = extend_marker(marker, lexer->lookahead);
+    if (marker == MARK_NONE) return STRING_CONTENT;
+    advance(lexer);
+  }
   advance(lexer);
   return first == '<' ? EARLY : first == '>' ? LATE : LATELATE;
 }
@@ -1969,6 +1974,14 @@ static bool scan_string(Scanner *scanner, TSLexer *lexer, const bool *valid) {
     return emit_character(lexer, valid, COMMAND_MARKER);
   if (first == '@' && valid[LIST_MARKER])
     return emit_character(lexer, valid, LIST_MARKER);
+  if (first == '|' && valid[FILE_LIST_MARKER])
+    return emit_character(lexer, valid, FILE_LIST_MARKER);
+  if (valid[EXPANSION_MODIFIER] && modifier_character(first)) {
+    do advance(lexer);
+    while (modifier_character(lexer->lookahead));
+    lexer->mark_end(lexer);
+    return emit(lexer, valid, EXPANSION_MODIFIER);
+  }
   if (first == '(' && valid[EXPANSION_OPEN]) {
     consume_open(scanner);
     return emit_character(lexer, valid, EXPANSION_OPEN);

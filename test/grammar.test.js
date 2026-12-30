@@ -46,9 +46,6 @@ test("only directly written static sources filter pairs acquire a pattern", () =
     "{'sources/': [[b'include', '['], ['exclude', rB'['], ['include', b'(']]}",
     "{'sources/': [['include', t'['], [Tr'exclude', '(']]}",
     "{'sources/': [['exclude', '[']] + [['include', '(']] + []}",
-    "{'sources/': [['exclude', r'<|(paths.txt a b)'], ['include', '>tag(name)']]}",
-    "{'sources/': [['exclude', r'(?P<n>a(b))'], ['include', '>|(paths.txt a b)']]}",
-    String.raw`{'sources/': [['include', '\x3c\x7c(paths.txt a b)'], ['exclude', '<@my.tag-2(name)']]}`,
     String.raw`{'sources/': [['exclude', '\N{FULL STOP}']]}`,
     String.raw`{'sources/': [['exclude', '\x3c(name)'], ['include', '<\x28name)']]}`,
   ];
@@ -89,6 +86,9 @@ test("literal text and expansion names span adjacent ordinary fragments", () => 
     "abc>def": ["abc>def"],
     "a<^!@b<(name)c>d": ["a<^!@b", "<", "(", "name", ")", "c>d"],
     "a<(b^(c)d": ["a<(b", "^", "(", "c", ")", "d"],
+    "a<|tag(b^m(c)d": ["a<|tag(b", "^", "m", "(", "c", ")", "d"],
+    "<a<b(name)": ["<a", "<", "b", "(", "name", ")"],
+    "<|m( a\\tb )": ["<", "|", "m", "(", " a", "\\t", "b ", ")"],
     "a<!(b^c>d)e": ["a", "<", "!", "(", "b^c>d", ")", "e"],
     "<( a b )": ["<", "(", " ", "a b", " ", ")"],
     "a^b\\n>c": ["a^b", "\\n", ">c"],
@@ -126,6 +126,16 @@ test("only expansions that run before sources filtering prevent a static pattern
     ["r'^@(names)'", ["pattern"]],
     ["'^!(printf ok)'", ["pattern"]],
     ["r'^!@(printf ok)'", ["pattern"]],
+    ["'^tag(name)'", ["pattern"]],
+    ["r'^|tag(out.txt a b)'", ["pattern"]],
+    ["'<|@(name)'", ["pattern"]],
+    ["r'<|(paths.txt a b)'", ["file_list_expansion"]],
+    ["'>|tag(paths.txt a b)'", ["file_list_expansion"]],
+    ["'>tag(name)'", ["variable_expansion"]],
+    ["'<@my.tag-2(name)'", ["variable_expansion"]],
+    ["r'(?P<n>a(b))'", ["variable_expansion"]],
+    [String.raw`'\x3c\x7c(paths.txt a b)'`, []],
+    [String.raw`'<t\x61g(name)'`, []],
     ["'^!(<(name))'", ["command_expansion", "variable_expansion"]],
     ["'^@(names)>(suffix)'", ["variable_expansion", "variable_expansion"]],
     ["'''<(a\nb)'''", ["pattern"]],
@@ -2334,6 +2344,44 @@ test("bad source and colon issues occupy separate exact ranges in the same entry
   );
 });
 
+test("each phase keeps marker fields separate from the optional expansion modifier", () => {
+  const parser = createParser();
+  const cases = [
+    ["", ".m", "variable_expansion"],
+    ["@", "2a", "variable_expansion", "list"],
+    ["!", "pymod_do_main", "command_expansion", "command"],
+    ["!@", "_cmd", "command_expansion", "command", "list"],
+    ["|", "-my.tag_2", "file_list_expansion", "file_list"],
+  ];
+  for (const phase of "<>^") {
+    for (const [marker, modifier, type, ...fields] of cases) {
+      const text = `${phase}${marker}${modifier}(x)`;
+      const root = parser.parse(`{'${text}':'${text}'}`).rootNode;
+      const nodes = root.descendantsOfType(type);
+      assert.equal(root.hasError, false, text);
+      assert.equal(nodes.length, 1, text);
+      const [node] = nodes;
+      assert.equal(node.startIndex, text.length + 5, text);
+      assert.equal(node.text, text, text);
+      assert.deepEqual(
+        node.children.map((child, i) => [
+          node.fieldNameForChild(i),
+          child.text,
+        ]),
+        [
+          ["phase", phase],
+          ...fields.map((field, i) => [field, marker[i]]),
+          ["modifier", modifier],
+          ["opening", "("],
+          [type === "variable_expansion" ? "name" : "content", "x"],
+          ["closing", ")"],
+        ],
+        text,
+      );
+    }
+  }
+});
+
 test("expansion openers, trimmed names and bodies retain their source ranges", () => {
   const cases = [
     ["'<( a-b.c )'", "<( a-b.c )", "a-b.c"],
@@ -2350,9 +2398,16 @@ test("expansion openers, trimmed names and bodies retain their source ranges", (
     ["'>!@(printf ok)'", ">!@(printf ok)", ""],
     ["'^!(printf ok)'", "^!(printf ok)", ""],
     ["'^!@(printf ok)'", "^!@(printf ok)", ""],
+    ["'<|(out.txt a b)'", "<|(out.txt a b)", ""],
+    ["r'>|()'", ">|()", ""],
+    ["'^|(out.txt)'", "^|(out.txt)", ""],
     ["'!(echo ok)'", "", ""],
     ["'!@(echo ok)'", "", ""],
     ["'< !@(x) <! @(x) <!@ (x)'", "", ""],
+    ["'<@!(x) <|@(x) <@|(x) <!!(x) <||(x)'", "", ""],
+    ["'<tag@(x) <tag|(x) <tag (x) <ta+g(x) <名(x)'", "", ""],
+    ["'<ta' 'g(x)'", "", ""],
+    [String.raw`'<t\x61g(x) <tag\x28x)'`, "", ""],
     ["'<(unclosed <(x)'", "<(x)", "x"],
     [String.raw`'<(a\nb) <(x)'`, "<(x)", "x"],
     [String.raw`r'<(a\nb)'`, String.raw`<(a\nb)`, String.raw`a\nb`],
@@ -2376,20 +2431,17 @@ test("expansion openers, trimmed names and bodies retain their source ranges", (
     const [literal, range, name] = cases[i];
     const bytes = Buffer.from(sources[i]);
     const nodes = [...walk(tree)];
-    const spans = (type) =>
-      nodes
-        .filter((node) => node.type === type)
-        .map((node) => bytes.subarray(node.start[1], node.end[1]).toString());
+    const span = (node) =>
+      bytes.subarray(node.start[1], node.end[1]).toString();
+    const expansions = nodes.filter((node) => node.type.endsWith("_expansion"));
+    assert.deepEqual(expansions.map(span), range ? [range] : [], literal);
     assert.deepEqual(
-      [...spans("variable_expansion"), ...spans("command_expansion")],
-      range ? [range] : [],
+      nodes.filter((node) => node.type === "variable_name").map(span),
+      name ? [name] : [],
       literal,
     );
-    assert.deepEqual(spans("variable_name"), name ? [name] : [], literal);
     if (range) {
-      const expansion = nodes.find((node) =>
-        ["variable_expansion", "command_expansion"].includes(node.type),
-      );
+      const [expansion] = expansions;
       const start = expansion.start[1];
       const opening = range.slice(0, range.indexOf("(") + 1);
       assert.deepEqual(
@@ -2413,6 +2465,7 @@ test("expansion openers, trimmed names and bodies retain their source ranges", (
 test("only a nonleading LF before the first closing parenthesis blocks each expansion", () => {
   const variable = "variable_expansion";
   const command = "command_expansion";
+  const fileList = "file_list_expansion";
   const cases = [
     ["'''<(a\nb)'''", []],
     ["'''<@(a\r)'''", []],
@@ -2433,6 +2486,10 @@ test("only a nonleading LF before the first closing parenthesis blocks each expa
     ["'''<!(<(x)\ny)'''", [command, variable]],
     ["'''^!@(x() >!(a\nb) <(b))'''", [command, variable]],
     ["'''<!@(x() >!(\na))'''", [command, command]],
+    ["'''<|tag(out a(b\nc))'''", []],
+    ["'''<|tag(out a(b)\nc)'''", [fileList]],
+    ["'''<tag(<!cmd(<|(\nout x)))'''", [fileList]],
+    ["'''<tag(<!cmd(<|(out x)\n))'''", [variable, command, fileList]],
     ["f'''<({{x}}\na)'''", []],
   ];
   const sources = cases.map(([literal]) => `{'k':${literal}}`);
@@ -2442,7 +2499,7 @@ test("only a nonleading LF before the first closing parenthesis blocks each expa
     assert.deepEqual(
       [...walk(tree)]
         .map((node) => node.type)
-        .filter((type) => type === variable || type === command),
+        .filter((type) => type.endsWith("_expansion")),
       cases[i][1],
       sources[i],
     );
@@ -2453,10 +2510,16 @@ test("literal recovery retains its own issues and independently complete expansi
   const cases = [
     { literal: "br'<(x)'", names: [], reasons: [] },
     { literal: "b'<!(@x)'", names: [], reasons: [] },
+    { literal: "t'<|tag(out a)'", names: [], reasons: [] },
     { literal: "bf'<(x)'", names: [], reasons: ["invalid_string_prefix"] },
     { literal: "fr'<(x)'", names: ["x"], reasons: [] },
     {
       literal: String.raw`'<!(echo \xG <(x))'`,
+      names: ["x"],
+      reasons: ["invalid_escape"],
+    },
+    {
+      literal: String.raw`'<|tag(out \xG <m(x))'`,
       names: ["x"],
       reasons: ["invalid_escape"],
     },
@@ -2475,7 +2538,10 @@ test("literal recovery retains its own issues and independently complete expansi
       literal,
     );
     assert.ok(
-      nodes.every((node) => node.type !== "command_expansion"),
+      nodes.every(
+        (node) =>
+          !["command_expansion", "file_list_expansion"].includes(node.type),
+      ),
       literal,
     );
     assert.deepEqual(

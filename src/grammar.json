@@ -7565,6 +7565,10 @@
                     {
                       "type": "SYMBOL",
                       "name": "command_expansion"
+                    },
+                    {
+                      "type": "SYMBOL",
+                      "name": "file_list_expansion"
                     }
                   ]
                 }
@@ -7753,43 +7757,54 @@
           }
         },
         {
-          "type": "SEQ",
+          "type": "CHOICE",
           "members": [
             {
-              "type": "CHOICE",
-              "members": [
-                {
-                  "type": "FIELD",
-                  "name": "list",
-                  "content": {
-                    "type": "ALIAS",
-                    "content": {
-                      "type": "SYMBOL",
-                      "name": "_list_marker"
-                    },
-                    "named": false,
-                    "value": "@"
-                  }
-                },
-                {
-                  "type": "BLANK"
-                }
-              ]
-            },
-            {
               "type": "FIELD",
-              "name": "opening",
+              "name": "list",
               "content": {
                 "type": "ALIAS",
                 "content": {
                   "type": "SYMBOL",
-                  "name": "_expansion_open"
+                  "name": "_list_marker"
                 },
                 "named": false,
-                "value": "("
+                "value": "@"
               }
+            },
+            {
+              "type": "BLANK"
             }
           ]
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "FIELD",
+              "name": "modifier",
+              "content": {
+                "type": "SYMBOL",
+                "name": "expansion_modifier"
+              }
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "FIELD",
+          "name": "opening",
+          "content": {
+            "type": "ALIAS",
+            "content": {
+              "type": "SYMBOL",
+              "name": "_expansion_open"
+            },
+            "named": false,
+            "value": "("
+          }
         },
         {
           "type": "CHOICE",
@@ -7958,6 +7973,10 @@
           {
             "type": "SYMBOL",
             "name": "command_expansion"
+          },
+          {
+            "type": "SYMBOL",
+            "name": "file_list_expansion"
           }
         ]
       }
@@ -8026,41 +8045,23 @@
           }
         },
         {
-          "type": "SEQ",
+          "type": "CHOICE",
           "members": [
             {
-              "type": "CHOICE",
-              "members": [
-                {
-                  "type": "FIELD",
-                  "name": "list",
-                  "content": {
-                    "type": "ALIAS",
-                    "content": {
-                      "type": "SYMBOL",
-                      "name": "_list_marker"
-                    },
-                    "named": false,
-                    "value": "@"
-                  }
-                },
-                {
-                  "type": "BLANK"
-                }
-              ]
-            },
-            {
               "type": "FIELD",
-              "name": "opening",
+              "name": "list",
               "content": {
                 "type": "ALIAS",
                 "content": {
                   "type": "SYMBOL",
-                  "name": "_expansion_open"
+                  "name": "_list_marker"
                 },
                 "named": false,
-                "value": "("
+                "value": "@"
               }
+            },
+            {
+              "type": "BLANK"
             }
           ]
         },
@@ -8068,8 +8069,37 @@
           "type": "CHOICE",
           "members": [
             {
+              "type": "FIELD",
+              "name": "modifier",
+              "content": {
+                "type": "SYMBOL",
+                "name": "expansion_modifier"
+              }
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "FIELD",
+          "name": "opening",
+          "content": {
+            "type": "ALIAS",
+            "content": {
               "type": "SYMBOL",
-              "name": "_command_body"
+              "name": "_expansion_open"
+            },
+            "named": false,
+            "value": "("
+          }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "_expansion_body"
             },
             {
               "type": "BLANK"
@@ -8091,7 +8121,115 @@
         }
       ]
     },
-    "_command_body": {
+    "file_list_expansion": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "FIELD",
+          "name": "phase",
+          "content": {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "ALIAS",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "_early"
+                },
+                "named": false,
+                "value": "<"
+              },
+              {
+                "type": "ALIAS",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "_late"
+                },
+                "named": false,
+                "value": ">"
+              },
+              {
+                "type": "ALIAS",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "_latelate"
+                },
+                "named": false,
+                "value": "^"
+              }
+            ]
+          }
+        },
+        {
+          "type": "FIELD",
+          "name": "file_list",
+          "content": {
+            "type": "ALIAS",
+            "content": {
+              "type": "SYMBOL",
+              "name": "_file_list_marker"
+            },
+            "named": false,
+            "value": "|"
+          }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "FIELD",
+              "name": "modifier",
+              "content": {
+                "type": "SYMBOL",
+                "name": "expansion_modifier"
+              }
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "FIELD",
+          "name": "opening",
+          "content": {
+            "type": "ALIAS",
+            "content": {
+              "type": "SYMBOL",
+              "name": "_expansion_open"
+            },
+            "named": false,
+            "value": "("
+          }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "_expansion_body"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "FIELD",
+          "name": "closing",
+          "content": {
+            "type": "ALIAS",
+            "content": {
+              "type": "SYMBOL",
+              "name": "_expansion_close"
+            },
+            "named": false,
+            "value": ")"
+          }
+        }
+      ]
+    },
+    "_expansion_body": {
       "type": "CHOICE",
       "members": [
         {
@@ -8121,6 +8259,10 @@
                 {
                   "type": "SYMBOL",
                   "name": "command_expansion"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "file_list_expansion"
                 }
               ]
             }
@@ -8138,7 +8280,7 @@
               "members": [
                 {
                   "type": "SYMBOL",
-                  "name": "_command_body"
+                  "name": "_expansion_body"
                 },
                 {
                   "type": "BLANK"
@@ -8163,7 +8305,7 @@
               "members": [
                 {
                   "type": "SYMBOL",
-                  "name": "_command_body"
+                  "name": "_expansion_body"
                 },
                 {
                   "type": "BLANK"
@@ -23097,6 +23239,14 @@
     {
       "type": "SYMBOL",
       "name": "_list_marker"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_file_list_marker"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "expansion_modifier"
     },
     {
       "type": "SYMBOL",

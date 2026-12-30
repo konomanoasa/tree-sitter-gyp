@@ -307,8 +307,35 @@ const finalCaptureCases = [
     ],
   },
   {
-    name: "the same caret starts a list expansion in sources and a regex in sources/",
-    source: "{'sources':['^@(x)'],'sources/':[['include','^@(x)']]}",
+    name: "each nested expansion separates its modifier, punctuation and body",
+    source: "{'k':'<|tag(out >@m(x) ^!cmd(y))'}",
+    captures: [
+      [0, 1, "punctuation.bracket"],
+      [1, 2, "punctuation.delimiter"],
+      [2, 3, "property"],
+      [3, 6, "punctuation.delimiter"],
+      [6, 8, "punctuation.special"],
+      [8, 11, "keyword.modifier"],
+      [11, 12, "punctuation.special"],
+      [12, 16, "string"],
+      [16, 18, "punctuation.special"],
+      [18, 19, "keyword.modifier"],
+      [19, 20, "punctuation.special"],
+      [20, 21, "variable"],
+      [21, 22, "punctuation.special"],
+      [22, 23, "string"],
+      [23, 25, "punctuation.special"],
+      [25, 28, "keyword.modifier"],
+      [28, 29, "punctuation.special"],
+      [29, 30, "string"],
+      [30, 32, "punctuation.special"],
+      [32, 33, "punctuation.delimiter"],
+      [33, 34, "punctuation.bracket"],
+    ],
+  },
+  ...["@", "|"].map((marker) => ({
+    name: `^${marker} starts an expansion in sources and a regex in sources/`,
+    source: `{'sources':['^${marker}(x)'],'sources/':[['include','^${marker}(x)']]}`,
     captures: [
       [0, 1, "punctuation.bracket"],
       [1, 2, "punctuation.delimiter"],
@@ -317,7 +344,7 @@ const finalCaptureCases = [
       [11, 12, "punctuation.bracket"],
       [12, 13, "punctuation.delimiter"],
       [13, 16, "punctuation.special"],
-      [16, 17, "variable"],
+      [16, 17, marker === "@" ? "variable" : "string"],
       [17, 18, "punctuation.special"],
       [18, 19, "punctuation.delimiter"],
       [19, 20, "punctuation.bracket"],
@@ -329,14 +356,14 @@ const finalCaptureCases = [
       [35, 42, "string"],
       [42, 45, "punctuation.delimiter"],
       [45, 46, "operator"],
-      [46, 47, "string.regexp"],
+      [46, 47, marker === "@" ? "string.regexp" : "operator"],
       [47, 48, "punctuation.bracket"],
       [48, 49, "string.regexp"],
       [49, 50, "punctuation.bracket"],
       [50, 51, "punctuation.delimiter"],
       [51, 54, "punctuation.bracket"],
     ],
-  },
+  })),
   {
     name: "punctuation, literals, comments and line continuation",
     source: "{'a': -2} #x\n\\\n",
@@ -533,6 +560,18 @@ test("CRLF continuation captures exclude both newline bytes", () => {
   assert.deepEqual(
     captures("{}\\\r\n").filter(({ name }) => name === "punctuation.special"),
     [{ name: "punctuation.special", start: [0, 2], end: [0, 3] }],
+  );
+});
+
+test("each bar has one capture for a file list, a regex branch or a conditional", () => {
+  const source = "{'k':'<|m(out)', 'sources/':[['include','a|(?(1)b|c)']]}";
+  assert.deepEqual(
+    captures(source)
+      .filter(
+        ({ start: [, from], end: [, to] }) => source.slice(from, to) === "|",
+      )
+      .map(({ name }) => name),
+    ["punctuation.special", "operator", "operator"],
   );
 });
 
