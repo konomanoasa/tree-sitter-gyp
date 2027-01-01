@@ -569,7 +569,8 @@ regex_escape(PatternState *state, PatternInput *input, bool in_class) {
 }
 
 static bool flag_char(int32_t c) {
-  return c > 0 && c < 128 && strchr("aiLmsux", (int)c) != NULL;
+  static const char flags[] = "aiLmsux";
+  return c > 0 && c < 128 && memchr(flags, c, sizeof(flags) - 1);
 }
 
 static int32_t extension_character(PatternInput *input, PatternState *issue) {
